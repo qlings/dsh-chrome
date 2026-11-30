@@ -12,9 +12,9 @@
 | 操作系统 | Windows 10/11 为主（macOS / Linux 同理，路径换成对应写法） |
 | DSH | 已装好并能正常启动（本机进程，不是远端） |
 | 浏览器 | Chrome / Edge 等 Chromium 内核，支持 MV3 |
-| 网络 | 全程本机回环，**不需要外网**，也不连任何第三方服务器 |
+| 网络 | 运行时全程本机回环，**不需要外网**，也不连任何第三方服务器；只有下载安装包/克隆源码时要访问 GitHub |
 
-扩展和 DSH 必须在**同一台机器**上：扩展只轮询 `127.0.0.1:18765`。
+扩展和 DSH 必须在**同一台机器**上：扩展只轮询 `127.0.0.1:18765`，端口被占时桥会自动后移到 `18766–18769`，扩展也会自己找到它。
 
 ## 1. 装 Chrome 扩展
 
@@ -41,7 +41,7 @@
 ```powershell
 # 1) 找一个临时目录解开 tgz（npm 包的根目录叫 package/）
 New-Item -ItemType Directory -Force "$env:TEMP\dsh-chrome-pkg" | Out-Null
-tar -xzf .\dsh-chrome-1.21.0.tgz -C "$env:TEMP\dsh-chrome-pkg"
+tar -xzf .\dsh-chrome-1.22.0.tgz -C "$env:TEMP\dsh-chrome-pkg"
 
 # 2) 拷进 desktop profile 的 node_modules，目录名必须是 dsh-chrome
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-chrome" | Out-Null
@@ -87,16 +87,17 @@ dsh plugin --profile desktop add D:\src\dsh-chrome
 
 ```powershell
 # 桥活着吗（版本号应等于插件版本）
+# 18765 没应答就依次试 18766–18769；扩展弹窗里也会显示它连上的实际端口
 Invoke-RestMethod http://127.0.0.1:18765/status
 ```
 
 预期返回类似：
 
 ```json
-{ "ok": true, "version": "1.21.0", "ext": { "id": "...", "version": "1.21.0" }, "pending": 0 }
+{ "ok": true, "version": "1.22.0", "ext": { "id": "...", "version": "1.22.0" }, "pending": 0 }
 ```
 
-`ext.version` 为空说明扩展还没连上——回去看第 1 步的第 6、7 项。
+`ext.version` 为空说明扩展还没连上——回去看第 1 步的第 6、7 项。桥被占用后移到 18766–18769 时，用扩展弹窗显示的端口替换上面的 18765。
 
 再让 DSH 跑一条只读命令，例如「用 chrome 工具打开 example.com，读一下页面标题」，或直接：
 

@@ -2,7 +2,7 @@
 
 **让 DeepSeek Harness 接管你本机的 Chrome。** 读页面、点按钮、填表、提交、多标签对照、复用已登录账户、按行文本勾选、一次读完长文本、一个 flow 跑完批量操作——每次操作都有结构化回执，并写一份 JSONL 流水。
 
-[![version](https://img.shields.io/badge/version-1.21.0-blue.svg)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-1.22.0-blue.svg)](CHANGELOG.md)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](package.json)
 [![chrome](https://img.shields.io/badge/chrome-MV3-yellow.svg)](extension/manifest.json)
@@ -25,7 +25,7 @@
    工具调用 / 回执                        执行 / 落盘 / 探针                 DOM / 网络
 ```
 
-扩展只在**同一台机器**上有用（只连 `127.0.0.1`），不经过任何外部服务器，不额外保存密码。
+扩展只在**同一台机器**上有用（只连 `127.0.0.1`），不经过任何外部服务器，扩展本身也不上传密码。使用 `sites`/`login` 时，凭据只存在本机 `~/.dsh/chrome/sites.json`（明文，仅当前用户可读；不用就删掉）。
 
 ## 能做什么
 
@@ -52,10 +52,12 @@
 ## 快速开始
 
 ```text
-① 下载 dsh-chrome-extension-1.21.0.zip  →  解压到固定目录（路径之后不能动）
+① 下载 dsh-chrome-extension-1.22.0.zip  →  解压到固定目录（路径之后不能动）
 ② chrome://extensions  →  开发者模式  →  加载已解压的扩展程序  →  选 dsh-chrome-extension/
-③ 安装 DSH 插件（下载 dsh-chrome-1.21.0.tgz，或直接用源码）
-④ 验证：Invoke-RestMethod http://127.0.0.1:18765/status ，再点扩展图标看「已连上 DSH」
+③ 扩展详情 → 网站访问权限 → 「在所有网站上」（默认「点击时」不会注入 content script）
+④ 安装 DSH 插件（下载 dsh-chrome-1.22.0.tgz，或直接用源码）
+⑤ 验证：先看扩展弹窗里的端口（桥被占时会从 18765 后移），再
+   Invoke-RestMethod http://127.0.0.1:<端口>/status；扩展弹窗显示「已连上 DSH」
 ```
 
 完整步骤、权限说明、升级方法见 **[INSTALL.md](INSTALL.md)**。
@@ -66,13 +68,13 @@
 
 | 文件 | 大小 | 用途 |
 |---|---|---|
-| `dsh-chrome-extension-1.21.0.zip` | ~101 KB | Chrome 扩展，解压后「加载已解压的扩展程序」 |
-| `dsh-chrome-1.21.0.tgz` | ~202 KB | DSH 插件包，`dsh plugin add` 或解压到 profile 的 `node_modules/` |
+| `dsh-chrome-extension-1.22.0.zip` | ~101 KB | Chrome 扩展，解压后「加载已解压的扩展程序」 |
+| `dsh-chrome-1.22.0.tgz` | ~202 KB | DSH 插件包，`dsh plugin add` 或解压到 profile 的 `node_modules/` |
 
 每个 Release 都带 `SHA256SUMS.txt`，Windows 上核对：
 
 ```powershell
-Get-FileHash .\dsh-chrome-extension-1.21.0.zip -Algorithm SHA256
+Get-FileHash .\dsh-chrome-extension-1.22.0.zip -Algorithm SHA256
 ```
 
 不想下载二进制？直接克隆源码即可，扩展和插件都是**纯文本、无构建步骤**：
@@ -88,7 +90,7 @@ git clone https://github.com/qlings/dsh-chrome.git
 ```powershell
 # 解压 tgz 并放到 profile 的 node_modules/（目录名必须是 dsh-chrome）
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-chrome"
-tar -xzf dsh-chrome-1.21.0.tgz -C "$env:TEMP\dsh-chrome-pkg"
+tar -xzf dsh-chrome-1.22.0.tgz -C "$env:TEMP\dsh-chrome-pkg"
 Copy-Item "$env:TEMP\dsh-chrome-pkg\package\*" "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-chrome" -Recurse -Force
 ```
 
@@ -142,7 +144,7 @@ node --test tests/*.test.mjs
 
 ## 常见问题
 
-**扩展显示「未连上 DSH」** — 先 `Invoke-RestMethod http://127.0.0.1:18765/status` 确认桥在跑；再看扩展详情里的「网站访问权限」是否为「在所有网站上」，默认的「点击时」不会注入 content script。
+**扩展显示「未连上 DSH」** — 先看扩展弹窗里的端口，再 `Invoke-RestMethod http://127.0.0.1:<端口>/status`（默认 18765，被占时会后移到 18766–18769）确认桥在跑；再看扩展详情里的「网站访问权限」是否为「在所有网站上」，默认的「点击时」不会注入 content script。
 
 **点按钮没反应，回执说 `ELEMENT_DISABLED`** — 按钮真被禁用了（含祖先 `aria-disabled`）。这是保护：先满足前置条件，确需硬点传 `force:true`。
 

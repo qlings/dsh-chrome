@@ -45,7 +45,9 @@ const walk = (v, out = [], seen = new Set(), d = 0) => {
 {"action":"vue","ref":"e20","call":"openDialog","args":["add",{"code":"X"}]}
 ```
 
-- `name` 先按组件名在组件树里定位（如 `HFormDialog`、`SubTable`），再对它 `call`；不给 `name` 就用 ref/selector 最近的组件。\n- `call` 查找顺序：`inst.exposed` → `inst.setupState` → `inst.ctx/proxy` → Vue2 `$options.methods`。\n- Vue3 生产构建常常只有容器上的 `__vue_app__`（子节点没有 `__vueParentComponent`）：1.16.0 起自动退回 `app._instance`，`vue` 仍可用。
+- `name` 先按组件名在组件树里定位（如 `HFormDialog`、`SubTable`），再对它 `call`；不给 `name` 就用 ref/selector 最近的组件。
+- `call` 查找顺序：`inst.exposed` → `inst.setupState` → `inst.ctx/proxy` → Vue2 `$options.methods`。
+- Vue3 生产构建常常只有容器上的 `__vue_app__`（子节点没有 `__vueParentComponent`）：1.16.0 起自动退回 `app._instance`，`vue` 仍可用。
 - 方法名从 `methods` 列表里抄，不要猜；`openDialog`/`open`/`add`/`handleAdd` 是常见名字。
 - 需要先选中行时，优先用 `check` 真勾选（触发 `selection-change`），再点按钮；不要 `disabled=false` 后 `click()`——Vue 内部状态没变，弹窗照样不开。
 - 返回 `callError` 就说明名字不对或方法内部报错；先不加 `call` 看 methods。

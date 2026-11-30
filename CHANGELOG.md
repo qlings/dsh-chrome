@@ -2,6 +2,21 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.22.0 改了什么（一次安全与可靠性复查带出来的）
+
+这一版不加新动作，修的是四处「会悄悄做错事」的地方：
+
+| 问题 | 现在怎么解 |
+|---|---|
+| CDP 只存请求体前 2000 字、URL 前 500 字，却没有任何截断标记；`replay` 会把半截请求当原文再发一次（服务端可能按不完整报文处理，甚至半截写入） | `cdp.js`/`probe.js` 记录原长与 `postDataTruncated`/`urlTruncated`；`replay` 命中截断直接报 `REPLAY_INCOMPLETE`，要真重放必须显式传完整 `body`/`url`；`dryRun` 仍可看，但会标明这是截断版 |
+| `fetch` / `networkDetail` / `replay` 三条保存路径各写各的：`fetch` 会把 401 HTML 写进目标 `.json`，还固定说「全量」；截断响应也冒充完整 | 抽出统一的 `saveResponseBody`：错误页另存 `.err.html`、截断另存 `.partial.txt`，目标文件不覆盖；落盘改为临时文件 + 原子改名；回执只对真正完整的响应说「完整」 |
+| 页面 `fetch` 只要响应像 JSON 就解析并整包回传，绕过了 `maxChars`；大响应会把 `/result` 撑过桥的 8MB 上限，表现成「浏览器成功、工具超时」 | 只有显式 `json:true`/`shape:true` 才解析；单个 JSON 超过 300KB 不回传（标 `jsonOmitted` + 原大小），要全文用 `saveTo`；`shape` 在宿主侧从正文解析，正文被截断就明确说看不到 |
+| 桥每 6 秒把同一条命令重新入队，超时只删等待槽、不删队列副本；长命令会堆一串副本，SW 重启后去重表丢失还可能把写操作再执行一遍 | 新增 `/ack` 投递确认；已投递的命令不再重投；重投只针对「从没交到 poll 手里」的命令且最多 3 次；超时/回执都清掉队列副本，错误里标明「已投递/已确认/结果未知」 |
+
+文档：`SKILL.md` 增加「高危与低频动作」（storage/cookies/upload/cdp/login/sites 等）；`replay` 截断守卫与 `REPLAY_INCOMPLETE` 进错误码表；`full-1.15.0.md` 标注为历史文档；README/INSTALL 修正「不额外保存密码」「只验证 18765」「不需要外网」三处表述，并补「所有网站」权限步骤；`vue-call.md` 修掉字面量 `\n-`；BUILD 不再建议 `git add -A`，推送标注人工确认。
+
+> 升级注意：`cdp.js`、`probe.js`、`executor.js`、`page.js`、`background.js` 与 `lib/` 都有改动 → **重载扩展 + 目标页 F5 + 重启 DSH**。判据：`diag` 里 `cs.pageVersion` 与 `status` 的扩展版本都是 `1.22.0`。
+
 ## 1.21.0 改了什么（一次 ESB 退库接口 `socket hang up` 排查带出来的）
 
 2026-11-30 查「维修工单备品备件退库提交，接口报 RequestError: socket hang up」：结论很快（流程把上一跳响应头当成本次请求头，`Content-Length` 比报文大 → 服务端等 60s 断开），但取证路上被工具本身拖了好几轮。
