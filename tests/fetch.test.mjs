@@ -247,5 +247,70 @@ console.log('10) replay · 401 错误页不覆盖 .json')
   ok(errFile.includes('401 Authorization Required'), '错误页另存为 .err.html', errFile.slice(0, 60))
 }
 
+/* ------------------------------ 11. 落盘完整性：错误页/截断不覆盖目标（1.22.0） ------------------------------ */
+console.log('11) fetch · isJson 扩展名 + 错误页/截断另存')
+{
+  const r = await act(bridgeOf({
+    fetch: () => ({ ok: true, status: 200, statusText: 'OK', url: 'http://h/api/jsonish', body: '{"a":1}', isJson: true, length: 7, contentType: 'application/json', ms: 1, tab }),
+  }), 'fetch', { url: '/api/jsonish', saveTo: 'jsonish' })
+  ok(/已落盘/.test(r.message) && /完整/.test(r.message), '成功响应说明完整', r.message.split('\n').find((x) => x.includes('已落盘')))
+  const savedJson = JSON.parse(await readFile(path.join(root, 'out', 'jsonish.json'), 'utf8'))
+  ok(savedJson.a === 1, 'isJson 让无扩展名文件落成 .json', JSON.stringify(savedJson))
+
+  const want = path.join(root, 'guard', 'keep.json')
+  const bad = await act(bridgeOf({
+    fetch: () => ({ ok: true, status: 401, statusText: 'Unauthorized', url: 'http://h/api/x', body: '<html>401</html>', length: 15, contentType: 'text/html', ms: 3, tab }),
+  }), 'fetch', { url: '/api/x', saveTo: want })
+  ok(/不是成功响应/.test(bad.message), '点破 401 不是成功响应', bad.message)
+  let gone = false
+  try { await readFile(want) } catch { gone = true }
+  ok(gone, '目标 .json 没有被错误页覆盖')
+  const errFile = await readFile(path.join(root, 'guard', 'keep.err.html'), 'utf8').catch(() => '')
+  ok(errFile.includes('401'), '错误页另存 .err.html', errFile)
+
+  const want2 = path.join(root, 'guard', 'part.json')
+  const cut = await act(bridgeOf({
+    fetch: () => ({ ok: true, status: 200, url: 'http://h/api/p', body: '{"partial":', length: 11, truncated: true, isJson: true, contentType: 'application/json', ms: 1, tab }),
+  }), 'fetch', { url: '/api/p', saveTo: want2 })
+  ok(/不完整/.test(cut.message), '点破响应被截断', cut.message)
+  let gone2 = false
+  try { await readFile(want2) } catch { gone2 = true }
+  ok(gone2, '截断响应不覆盖目标')
+  const part = await readFile(path.join(root, 'guard', 'part.partial.txt'), 'utf8').catch(() => '')
+  ok(part.includes('partial'), '截断另存 .partial.txt', part)
+
+  // 原子写：同名目标连续写两次，最终必须是第二次的内容（Windows rename 覆盖）
+  const over = path.join(root, 'guard', 'overwrite.json')
+  const once = (v) => act(bridgeOf({
+    fetch: () => ({ ok: true, status: 200, url: 'http://h/api/o', body: JSON.stringify({ v }), isJson: true, length: 8, contentType: 'application/json', ms: 1, tab }),
+  }), 'fetch', { url: '/api/o', saveTo: over })
+  await once(1)
+  await once(2)
+  const final = JSON.parse(await readFile(over, 'utf8'))
+  ok(final.v === 2, '同名目标可被原子覆盖', JSON.stringify(final))
+}
+
+/* ------------------------------ 12. shape 在 JSON 未回传时明确说明 ------------------------------ */
+console.log('12) fetch · shape 遇到 jsonOmitted')
+{
+  const r = await act(bridgeOf({
+    fetch: () => ({ ok: true, status: 200, url: 'http://h/api/big', body: '{"a":1}', jsonOmitted: true, jsonSize: 400000, isJson: true, length: 400000, truncated: true, contentType: 'application/json', ms: 1, tab }),
+  }), 'fetch', { url: '/api/big', shape: true })
+  ok(/超过回传上限/.test(r.message), '明确说结构没带回来', r.message)
+}
+
+/* ------------------------------ 13. 批量落盘也走同一策略 ------------------------------ */
+console.log('13) fetch · 批量错误页另存')
+{
+  const dir = path.join(root, 'out', 'batcherr')
+  const r = await act(bridgeOf({
+    fetch: () => ({ ok: true, status: 401, url: 'http://h/api/b', body: '<html>no</html>', length: 14, contentType: 'text/html', tab }),
+  }), 'fetch', { urls: ['/api/b1', '/api/b2'], saveToDir: 'batcherr' })
+  ok(/其中 2 条是错误页\/截断/.test(r.message), '批量统计错误页', r.message.split('\n').pop())
+  const files = await readdir(dir)
+  ok(files.length === 2 && files.every((f) => f.endsWith('.err.html')), '批量错误页另存', files.join(','))
+  ok(r.detail.rows.every((x) => x.saveKind === 'error'), 'detail 标 saveKind', JSON.stringify(r.detail.rows))
+}
+
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')
 process.exit(fails ? 1 : 0)
