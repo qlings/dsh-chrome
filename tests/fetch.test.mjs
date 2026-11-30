@@ -268,6 +268,16 @@ console.log('11) fetch · isJson 扩展名 + 错误页/截断另存')
   const errFile = await readFile(path.join(root, 'guard', 'keep.err.html'), 'utf8').catch(() => '')
   ok(errFile.includes('401'), '错误页另存 .err.html', errFile)
 
+  // 200 + HTML 写进 .json：不是「状态失败」，而是「类型不匹配」，文案不能误报 200 失败
+  const wantHtml = path.join(root, 'guard', 'html200.json')
+  const html200 = await act(bridgeOf({
+    fetch: () => ({ ok: true, status: 200, statusText: 'OK', url: 'http://h/page', body: '<html>hello</html>', length: 18, contentType: 'text/html; charset=UTF-8', ms: 2, tab }),
+  }), 'fetch', { url: '/page', saveTo: wantHtml })
+  ok(/响应是 HTML/.test(html200.message) && !/200 不是成功响应/.test(html200.message), '200+HTML 说是类型不匹配，不是状态失败', html200.message)
+  let goneHtml = false
+  try { await readFile(wantHtml) } catch { goneHtml = true }
+  ok(goneHtml, '200+HTML 也不覆盖目标 .json')
+
   const want2 = path.join(root, 'guard', 'part.json')
   const cut = await act(bridgeOf({
     fetch: () => ({ ok: true, status: 200, url: 'http://h/api/p', body: '{"partial":', length: 11, truncated: true, isJson: true, contentType: 'application/json', ms: 1, tab }),
