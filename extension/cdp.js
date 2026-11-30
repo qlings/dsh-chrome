@@ -488,7 +488,18 @@ function handleEvent(tabId, method, params) {
     case 'Network.loadingFailed': {
       const index = networkIndex.get(tabId)
       const row = index && index.get(params.requestId)
-      if (row) row.failed = params.errorText || 'failed'
+      if (row) {
+        row.failed = params.errorText || 'failed'
+        // 1.21.0：记下耗时。以前只有 ts（发起时刻），回执里的 [时间] 容易被当成
+        // "返回时刻"：15s 的网关超时和立即 404 看起来一模一样（2026-11-30 踩过）。
+        if (row.ms == null) { row.endedAt = Date.now(); row.ms = row.endedAt - row.ts }
+      }
+      return
+    }
+    case 'Network.loadingFinished': {
+      const index = networkIndex.get(tabId)
+      const row = index && index.get(params.requestId)
+      if (row && row.ms == null) { row.endedAt = Date.now(); row.ms = row.endedAt - row.ts }
       return
     }
     case 'Browser.downloadWillBegin': {
@@ -875,6 +886,10 @@ export async function networkDetail(tabId, opts = {}) {
     url: row.url,
     status: row.status,
     statusText: row.statusText || '',
+    // 1.21.0：耗时/timing 一起回，回执里才能区分「网关 15s 超时」和「立即 404」。
+    ms: row.ms == null ? null : row.ms,
+    startedAt: row.ts || null,
+    endedAt: row.endedAt || null,
     mimeType: row.mimeType,
     failed: row.failed || '',
     requestHeaders: row.requestHeaders || {},

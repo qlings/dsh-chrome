@@ -447,6 +447,64 @@ async function readProbeAll(tabId) {
 }
 
 /**
+ * 探针行的「跨帧唯一 id」：`p34` 是**每帧独立编号**的，同一个标签页里 f101 和 f102
+ * 可以各有一条 p34。1.21.0 起回执里显示成 `f101:p34`，networkDetail / replay 也认这种写法。
+ * （2026-11-30 查退库接口时踩过：查 f101 的 `#p34` 拿到了 f102 的 GET /flow/nodes，白跑一轮。）
+ */
+const probeRid = (row) => {
+  if (!row || !row.id) return ''
+  const fid = Number(row.frameId || 0)
+  return fid > 0 ? `f${fid}:${row.id}` : String(row.id)
+}
+
+/** 解析 requestId：`f101:p34` / `101:p34` / `p34`。不带帧前缀时 frameId 为 null。 */
+const parseProbeRid = (raw) => {
+  const s = String(raw == null ? '' : raw).trim()
+  const m = /^(?:f|frame)?(\d+):(p\d+)$/i.exec(s)
+  if (m) return { frameId: Number(m[1]), id: m[2] }
+  return { frameId: null, id: s }
+}
+
+/** 这个 requestId 是不是页面探针的（pN 或 f101:pN）。 */
+const isProbeRid = (raw) => /^(?:f|frame)?\d+:p\d+$/i.test(String(raw == null ? '' : raw).trim()) || /^p\d+$/i.test(String(raw == null ? '' : raw).trim())
+
+/**
+ * 在探针行里定位一条。调用方已经把 filter / frame 过滤过了。
+ * 同名 id 落在多个帧里时**不猜**，抛 MULTI_MATCH 并把候选摆出来。
+ */
+function pickProbeRow(rows, p) {
+  const list = Array.isArray(rows) ? rows : []
+  let row = null
+  let ambiguous = []
+  const wantId = p.requestId ? parseProbeRid(p.requestId) : null
+  if (wantId && wantId.id) {
+    const hits = list.filter((r) => String(r.id || '') === wantId.id
+      && (wantId.frameId == null || Number(r.frameId || 0) === wantId.frameId))
+    if (hits.length > 1) {
+      const frames = new Set(hits.map((r) => Number(r.frameId || 0)))
+      if (frames.size > 1) {
+        ambiguous = hits
+      } else {
+        row = hits[hits.length - 1]
+      }
+    } else {
+      row = hits[0] || null
+    }
+  }
+  if (ambiguous.length) {
+    const cands = ambiguous.slice(0, 6).map((r) => `${probeRid(r)} ${r.method || ''} ${r.status == null ? '?' : r.status} ${String(r.url || '').slice(0, 120)}`)
+    throw Object.assign(
+      new Error(`requestId "${p.requestId}" 在多个帧里各有一条，不知道该取哪条：\n  ${cands.join('\n  ')}\n用 f<frameId>:${parseProbeRid(p.requestId).id} 指明帧，或加 frame 参数。`),
+      { errorCode: 'MULTI_MATCH', candidates: cands },
+    )
+  }
+  if (!row && p.index != null) row = list[list.length - 1 - Math.max(0, Number(p.index) || 0)] || null
+  // 只在没指定 requestId 时才允许「最后一条」兜底：指定了 id 还兜底等于又指错。
+  if (!row && !p.requestId && list.length) row = list[list.length - 1]
+  return row
+}
+
+/**
  * 合并「CDP 缓冲」和「页面探针」：按 key 去重，按时间排序，取最后 limit 条。
  * CDP 的行优先（状态更准），探针只补 CDP 挂上之前那段。
  */
@@ -1450,6 +1508,10 @@ export async function runCommand(cmd) {
           limit: p.limit, collapse: p.collapse !== false, unique: p.unique === true,
         })
         const rows = sel.rows
+        // 1.21.0：探针行带上跨帧唯一 id（f101:p34），回执里照它就能精确指回这一条。
+        for (const row of rows) {
+          if (/^p\d+$/.test(String(row.id || '')) && row.frameId != null) row.rid = probeRid(row)
+        }
         // 有请求体的行标出来：排查「保存到底提交了什么」时一眼能找到那条
         const withBody = rows.filter((r) => r.body).length
         // 1.11.1：有请求头的行（探针记的 headers / CDP 记的 requestHeaders）单列，
@@ -1495,7 +1557,8 @@ export async function runCommand(cmd) {
         const { tab, via: v } = await loc(); via = v
         // 1.19.0：探针行有 id（p1/p2…）了，按 id 或 source:"probe" 直接走探针，
         // 不再被 CDP 缓冲里同名的新请求抢走（2026-11-26 排查退库接口时踩过）。
-        const wantProbe = String(p.source || '').toLowerCase() === 'probe' || /^p\d+$/.test(String(p.requestId || ''))
+        // 1.21.0：也认 f101:p34 这种带帧的写法。
+        const wantProbe = String(p.source || '').toLowerCase() === 'probe' || isProbeRid(p.requestId)
         let cdpMiss = null
         if (!wantProbe) {
           try {
@@ -1513,29 +1576,27 @@ export async function runCommand(cmd) {
         const test = cdp.urlMatcher(p.filter, String(p.match || '').toLowerCase())
         let rows = p.filter ? probe.net.filter((r) => test(r.url)) : probe.net.slice()
         if (p.frame != null) rows = rows.filter((r) => Number(r.frameId || 0) === Number(p.frame))
-        let row = null
-        if (p.requestId) row = rows.find((r) => String(r.id || '') === String(p.requestId)) || null
-        if (!row && p.index != null) {
-          const idx = Number(p.index) || 0
-          row = rows[rows.length - 1 - Math.max(0, idx)] || null
-        }
-        if (!row && rows.length) row = rows[rows.length - 1]
+        const row = pickProbeRow(rows, p)
         if (!row) {
           throw cdpMiss || Object.assign(new Error('网络缓冲和页面探针里都没有匹配的请求'), { errorCode: 'NOT_FOUND' })
         }
         data = {
           ok: true, source: 'probe', fromProbe: true,
-          requestId: row.id || '', frameId: row.frameId, frameUrl: row.frameUrl,
+          requestId: row.id || '', rid: probeRid(row), frameId: row.frameId, frameUrl: row.frameUrl,
           method: row.method, url: row.url, status: row.status ?? null, statusText: '',
           failed: row.failed || '',
+          ms: row.ms == null ? null : Number(row.ms),
+          startedAt: row.ts || null,
+          endedAt: (row.ts && row.ms != null) ? Number(row.ts) + Number(row.ms) : null,
           requestHeaders: row.headers || {},
           responseHeaders: {},
           postData: row.body || '', postDataTruncated: Boolean(row.bodyTruncated),
           body: row.resp || '', bodyLength: Number.isFinite(Number(row.respLen)) ? Number(row.respLen) : String(row.resp || '').length,
           bodyTruncated: Boolean(row.respTruncated),
+          bodyAuto: Boolean(row.respAuto),
           bodyError: row.resp
             ? ''
-            : '探针默认不记响应体：先在页面里设 window.__dshProbeRespLimit = 2000 再复现一次，或用 fetch 直接打这个接口',
+            : '探针没记到响应体：正常响应默认不记（4xx/5xx 会自动记前 2000 字）；要记就设 window.__dshProbeRespLimit = 2000 再复现一次，或用 fetch 直接打这个接口',
           tab: tabBrief(tab),
         }
         break
@@ -1574,10 +1635,7 @@ export async function runCommand(cmd) {
           const test = cdp.urlMatcher(p.filter, String(p.match || '').toLowerCase())
           let rows = p.filter ? probe.net.filter((r) => test(r.url)) : probe.net.slice()
           if (p.frame != null) rows = rows.filter((r) => Number(r.frameId || 0) === Number(p.frame))
-          let row = null
-          if (p.requestId) row = rows.find((r) => String(r.id || '') === String(p.requestId)) || null
-          if (!row && p.index != null) row = rows[rows.length - 1 - Math.max(0, Number(p.index) || 0)] || null
-          if (!row && rows.length) row = rows[rows.length - 1]
+          const row = pickProbeRow(rows, p)
           if (!row) throw error
           rec = {
             source: 'probe', requestId: row.id || '', method: row.method, url: row.url,

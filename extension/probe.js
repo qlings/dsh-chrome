@@ -7,9 +7,14 @@
  * window.__dshProbe 里；executor 的 networkLog / logs 在 CDP 缓冲为空（或不全）时
  * 通过 MAIN 世界读它补齐历史。
  *
- * 记录内容：方法/URL/状态/耗时/请求体（截断）/请求头（脱敏）/日志文本；**默认不记响应体**
+ * 记录内容：方法/URL/状态/耗时/请求体（截断）/请求头（脱敏）/日志文本；**正常响应的响应体默认不记**
  * （避免把页面数据常驻在内存里，也可能含凭据）；要在页面里显式打开才记前 N 字：
  * `window.__dshProbeRespLimit = 2000`。也不改页面行为，调用原函数。
+ *
+ * 1.21.0（2026-11-30 排查退库接口 socket hang up）：**报错响应（status>=400）默认记前
+ * 2000 字**。那天最关键的证据是 nginx 的 `400 Invalid JSON data` 和网关的 404 HTML，
+ * 但探针默认不记响应体，而"设了 __dshProbeRespLimit 再复现一次"在生产环境根本不敢做
+ * （要真发写请求）。错误响应通常很小，记它不心疼；正常 200 仍然默认不记。
  *
  * 请求体为什么要记（2026-11-21 加）：排查「保存了但没生效」时，第一问题永远是
  * 「到底提交了什么」，此前只能自己 patch XHR 去抓。只存前 BODY_MAX 字符（默认
@@ -90,18 +95,24 @@
     return out
   }
 
-  /* 响应体预览（1.19.0，默认关）：报错发生在 CDP 挂上之前时，只有请求体没有响应体，
+  /* 响应体预览（1.19.0，正常响应默认关）：报错发生在 CDP 挂上之前时，只有请求体没有响应体，
      排查「接口为什么报错」还得再复现一次。显式设 window.__dshProbeRespLimit = 2000
      才记前 N 字；默认 0 = 不记，保持原来的内存/隐私口径。 */
   const respLimit = () => {
     const v = Number(window.__dshProbeRespLimit)
     return Number.isFinite(v) ? Math.max(0, Math.min(20000, v)) : 0
   }
-  const respFields = (text) => {
-    const max = respLimit()
+  /* 1.21.0：错误响应自动记一段。4xx/5xx 的正文往往就是全部答案（nginx 的
+     "Invalid JSON data"、网关的 404 HTML），而它们都不大。正常 200 仍然不记。 */
+  const AUTO_RESP = 2000
+  const autoRespLimit = (status) => (Number(status) >= 400 ? AUTO_RESP : 0)
+  const respFields = (text, maxArg, auto) => {
+    const max = Number(maxArg) || 0
     if (!max || text == null) return {}
     const s = String(text)
-    return Object.assign({ resp: clip(s, max), respLen: s.length }, s.length > max ? { respTruncated: true } : {})
+    const out = Object.assign({ resp: clip(s, max), respLen: s.length }, s.length > max ? { respTruncated: true } : {})
+    if (auto) out.respAuto = true
+    return out
   }
 
   /* 请求头：只留「看得懂这次调用」的部分，凭据绝不落地。
@@ -162,10 +173,11 @@
           try { len = Number(res.headers.get('content-length')) || 0 } catch { /* 拿不到就算了 */ }
           const row = Object.assign({ ts: started, ms: Date.now() - started, method, url: clip(url, 500), status: res.status, type: 'fetch', via: 'probe', mime: clip(mime, 80), length: len }, reqHead, reqBody)
           push(net, row)
-          const max = respLimit()
+          const explicit = respLimit()
+          const max = explicit || autoRespLimit(res.status)
           if (max > 0 && res && typeof res.clone === 'function') {
             try {
-              res.clone().text().then((text) => Object.assign(row, respFields(text))).catch(() => {})
+              res.clone().text().then((text) => Object.assign(row, respFields(text, max, !explicit))).catch(() => {})
             } catch { /* clone 失败不影响页面请求 */ }
           }
         },
@@ -214,9 +226,11 @@
             failed: status ? '' : 'network-error',
           }, headerFields(info.headers), info.body || {})
           push(net, row)
-          // 响应体默认不记；显式打开 __dshProbeRespLimit 才读前 N 字。
-          if (respLimit() > 0 && (!this.responseType || this.responseType === 'text')) {
-            try { Object.assign(row, respFields(this.responseText)) } catch { /* 拿不到就算了 */ }
+          // 响应体：正常响应默认不记；4xx/5xx 自动记前 2000 字（1.21.0），显式打开则按显式上限。
+          const explicit = respLimit()
+          const max = explicit || autoRespLimit(status)
+          if (max > 0 && (!this.responseType || this.responseType === 'text')) {
+            try { Object.assign(row, respFields(this.responseText, max, !explicit)) } catch { /* 拿不到就算了 */ }
           }
         }
         try { this.addEventListener('loadend', done) } catch { /* 老浏览器没有 loadend 就算了 */ }
@@ -255,5 +269,5 @@
     } catch { /* ignore */ }
   })
 
-  window.__dshProbe = { net, con, version: 4, startedAt: Date.now() }
+  window.__dshProbe = { net, con, version: 5, startedAt: Date.now() }
 })()

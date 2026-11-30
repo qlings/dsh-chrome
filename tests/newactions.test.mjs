@@ -12,8 +12,12 @@ const ok = (cond, name, extra) => {
 
 const tab = { id: 7, title: '详情页', url: 'http://x/detail' }
 
+// 1.21.0：记下最后一次 eval 的入参，才能验「frame 真的透传下去了」
+let lastEvalParams = null
+
 const bridge = {
   async call(action, params = {}) {
+    if (action === 'eval') lastEvalParams = params
     if (action === 'networkLog') {
       return {
         ok: true, tab, total: 120, matched: 9, returned: 2, truncated: true, folded: 3, ignored: 4,
@@ -21,7 +25,7 @@ const bridge = {
         probeFrames: 1, framesWithTraffic: 1, withBody: 1, withHeaders: 1,
         rows: [
           { ts: Date.now() - 5000, method: 'POST', url: 'http://x/im/v1/stockOut/page', status: 200, type: 'Fetch', repeat: 3, firstTs: Date.now() - 9000, id: '1234.56', body: '{"a":1}', requestHeaders: { moduleCode: 'MOM_X' } },
-          { ts: Date.now(), method: 'GET', url: 'http://x/im/v1/stockOut/selectByPushId/96df', status: 200, type: 'Fetch', id: '1234.57' },
+          { ts: Date.now(), method: 'GET', url: 'http://x/im/v1/stockOut/selectByPushId/96df', status: 200, type: 'Fetch', id: '1234.57', ms: 15012, rid: 'f101:p34', frameId: 101 },
         ],
       }
     }
@@ -52,6 +56,7 @@ const bridge = {
           ok: true, tab, type: 'object',
           value: {
             scripts: 34, scanned: 30, hits: 2, failed: [],
+            skipped: 4, skippedList: ['http://x/vendors/lodash.min.js', 'http://x/vendors/vue.js'],
             matches: [{ file: 'http://x/mom-produce-manage.js', at: 175510, size: 7429879, ctx: 'case 5:i=t.sent,1==i.code?this.$message.success("重新推送成功"):this.$message.error("重新推送失败");c=origin+"/main/inventory/stock-out-monitor/"+i.data.outboundCode' }],
           },
         }
@@ -70,8 +75,9 @@ const bridge = {
 }
 
 const show = async (action, params) => {
+  lastEvalParams = null
   const r = await performAction(bridge, action, { tabId: 7, ...params })
-  return r
+  return { ...r, lastParams: lastEvalParams }
 }
 
 console.log('1) networkLog：匹配数/折叠/ignore 都要出现在回执里')
@@ -81,6 +87,12 @@ console.log('1) networkLog：匹配数/折叠/ignore 都要出现在回执里')
   ok(/匹配 9 条/.test(r.message), '写了匹配数', r.message.split('\n')[0])
   ok(/只显示最新/.test(r.message), '截断有提示')
   ok(/×3/.test(r.message), '折叠次数有标出来')
+  // 1.21.0：折叠要把首尾时刻带出来，别让人把「隔了几分钟的两次点击」当成重复请求
+  ok(/×3（\d\d:\d\d:\d\d(?:\.\d+)? \/ \d\d:\d\d:\d\d(?:\.\d+)?）/.test(r.message), '折叠带首尾时刻', r.message.split('\n').find((l) => l.includes('×3')))
+  // 1.21.0：慢请求/失败请求要显示耗时（15s 网关超时 vs 立即 404）
+  ok(/15012ms/.test(r.message), '慢请求显示耗时', r.message.split('\n').find((l) => l.includes('15012ms')))
+  // 1.21.0：探针行用跨帧唯一 id
+  ok(/#f101:p34/.test(r.message), '探针行 id 带帧号', r.message.split('\n').find((l) => l.includes('p34')))
   ok(/排掉 4 条/.test(r.message), 'ignore 排掉数有写')
   ok(r.message.includes('http://x/im/v1/stockOut/selectByPushId/96df'), 'URL 不再被截断')
 }
@@ -109,6 +121,15 @@ console.log('3) sourceSearch：命中按 chunk + 偏移给上下文，且自动�
   ok(/mom-produce-manage\.js @175510/.test(r.message), '标了 chunk 和偏移')
   ok(/重新推送成功/.test(r.message), '上下文带出来了')
   ok(r.message.split('\n').length > 5, '上下文折成了多行')
+  // 1.21.0：没传 frame 时要说清「在主帧搜的」，传了要说清「只在这个帧搜的」
+  ok(/在主帧里搜/.test(r.message), '没传 frame 时标明在主帧搜', r.message.split('\n').slice(0, 3))
+
+  const f = await show('sourceSearch', { needle: '重新推送', frame: 102 })
+  ok(/只在这个帧里搜：frame=102/.test(f.message), '传了 frame 就按帧说明', f.message.split('\n').slice(0, 3))
+  ok(f.lastParams && Number(f.lastParams.frame) === 102, 'frame 真的透传给 eval 了', f.lastParams && f.lastParams.frame)
+
+  // 1.21.0：候选超出上限要列出「还有哪些没扫」
+  ok(/还有 4 个没扫/.test(r.message), '跳过的脚本要说清楚', r.message.split('\n').find((l) => l.includes('没扫')))
 }
 
 console.log('4) vue：组件名/方法/data 键/pick 值')

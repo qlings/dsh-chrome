@@ -30,12 +30,22 @@ globalThis.location = { href: 'https://example.com/page' }
 globalThis.URL = URL
 const fakeWindow = {
   addEventListener() {},
-  fetch: async () => ({
-    status: 200,
-    headers: { get: (k) => (k === 'content-type' ? 'application/json' : k === 'content-length' ? '120' : null) },
-    // 1.19.0：探针可选记响应体，靠 clone().text() 读，不消费页面自己的 body
-    clone() { return { text: async () => '{"code":1,"msg":"缺少必要的参数，请检查：origin_code","token":"eyJhbGciOiJIUzI1NiJ9.x.y"}' } },
-  }),
+  // 1.21.0：按 URL 区分成功/失败，才能测「4xx 自动记响应体」
+  fetch: async (url) => {
+    if (String(url).includes('/api/bad')) {
+      return {
+        status: 400,
+        headers: { get: (k) => (k === 'content-type' ? 'text/html' : null) },
+        clone() { return { text: async () => '<html>Invalid JSON data: {&quot;origin_code&quot;</html>' } },
+      }
+    }
+    return {
+      status: 200,
+      headers: { get: (k) => (k === 'content-type' ? 'application/json' : k === 'content-length' ? '120' : null) },
+      // 1.19.0：探针可选记响应体，靠 clone().text() 读，不消费页面自己的 body
+      clone() { return { text: async () => '{"code":1,"msg":"缺少必要的参数，请检查：origin_code","token":"eyJhbGciOiJIUzI1NiJ9.x.y"}' } },
+    }
+  },
 }
 globalThis.window = fakeWindow
 
@@ -125,6 +135,20 @@ console.log('5) 响应体：默认不记，__dshProbeRespLimit 打开才记前 N
   ok(row.resp.length <= 60, '按 limit 截断（算上省略号）', String(row.resp && row.resp.length))
   ok(row.respLen > 40 && row.respTruncated === true, '原始长度与截断标记都在', row.respLen + ' ' + row.respTruncated)
   fakeWindow.__dshProbeRespLimit = 0
+}
+
+/* ------------------------------ 6. 错误响应自动记正文（1.21.0） ------------------------------ */
+console.log('6) 4xx/5xx：没开 __dshProbeRespLimit 也自动记前 2000 字')
+{
+  // 2026-11-30 排查退库接口：最关键的证据是 nginx 的 400 正文，
+  // 但探针默认不记，而"设了开关再复现一次"在生产环境不敢做。
+  await fakeWindow.fetch('/api/bad', { method: 'POST', body: '{"a":1}' })
+  await new Promise((r) => setTimeout(r, 10))
+  const rows = fakeWindow.__dshProbe.net
+  const row = rows[rows.length - 1]
+  ok(row.status === 400, '状态记下来了', row.status)
+  ok(typeof row.resp === 'string' && /Invalid JSON data/.test(row.resp), '错误响应正文自动记了', row.resp)
+  ok(row.respAuto === true, '标了 respAuto，回执能说清是自动记的')
 }
 
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')
