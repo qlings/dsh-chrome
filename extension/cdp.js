@@ -457,11 +457,16 @@ function handleEvent(tabId, method, params) {
     }
     case 'Network.requestWillBeSent': {
       const req = params.request || {}
+      // 1.22.0：截断必须留证据。以前 postData 截到 2000 字、url 截到 500 字都没有标记，
+      // replay 会把半截请求体/URL 当原文再发一次（A3）。原长和 truncated 一起存。
+      const rawUrl = String(req.url || '')
+      const rawPost = String(req.postData || '')
       const row = {
-        id: params.requestId, ts: Date.now(), method: req.method || '', url: clip(req.url || '', 500),
+        id: params.requestId, ts: Date.now(), method: req.method || '', url: clip(rawUrl, 500),
+        urlLength: rawUrl.length, urlTruncated: rawUrl.length > 500,
         type: params.type || '', status: null, mimeType: '', fromCache: false, failed: '',
         requestHeaders: req.headers || {},
-        postData: clip(req.postData || '', 2000),
+        postData: clip(rawPost, 2000), postDataLength: rawPost.length, postDataTruncated: rawPost.length > 2000,
       }
       ring(networkBuf, tabId, row, MAX_NETWORK)
       let index = networkIndex.get(tabId)
@@ -884,6 +889,9 @@ export async function networkDetail(tabId, opts = {}) {
     requestId: row.id,
     method: row.method,
     url: row.url,
+    // 1.22.0：请求体/URL 的原始长度与截断标记，replay 靠它决定「能不能原样重放」。
+    urlLength: Number.isFinite(Number(row.urlLength)) ? Number(row.urlLength) : String(row.url || '').length,
+    urlTruncated: row.urlTruncated === true,
     status: row.status,
     statusText: row.statusText || '',
     // 1.21.0：耗时/timing 一起回，回执里才能区分「网关 15s 超时」和「立即 404」。
@@ -895,6 +903,7 @@ export async function networkDetail(tabId, opts = {}) {
     requestHeaders: row.requestHeaders || {},
     postData: row.postData || '',
     postDataTruncated: row.postDataTruncated === true,
+    postDataLength: Number.isFinite(Number(row.postDataLength)) ? Number(row.postDataLength) : String(row.postData || '').length,
     responseHeaders: row.responseHeaders || {},
     bodyLength: body.length,
     body: body.length > cap ? body.slice(0, cap) : body,

@@ -50,6 +50,12 @@
   const abs = (u) => {
     try { return new URL(String(u || ''), location.href).href } catch { return String(u || '') }
   }
+  // 1.22.0：URL 截到 500 字也要留原长。replay 需要判断「这条 URL 还是不是原文」，
+  // 否则会把截断地址当目标再发一次（A3）。
+  const urlFields = (u) => {
+    const raw = String(u || '')
+    return { url: clip(raw, 500), urlLength: raw.length, ...(raw.length > 500 ? { urlTruncated: true } : {}) }
+  }
   // 请求体预览：只截断保存，绝不解析业务语义；文件内容一律不读。
   const bodyLimit = () => {
     const v = Number(window.__dshProbeBodyLimit)
@@ -162,7 +168,7 @@
       try {
         p = origFetch.apply(this, arguments)
       } catch (e) {
-        push(net, Object.assign({ ts: started, ms: 0, method, url: clip(url, 500), status: null, failed: String((e && e.message) || e), type: 'fetch', via: 'probe' }, reqHead, reqBody))
+        push(net, Object.assign({ ts: started, ms: 0, method, ...urlFields(url), status: null, failed: String((e && e.message) || e), type: 'fetch', via: 'probe' }, reqHead, reqBody))
         throw e
       }
       p.then(
@@ -171,7 +177,7 @@
           let len = 0
           try { mime = res.headers.get('content-type') || '' } catch { /* 拿不到就算了 */ }
           try { len = Number(res.headers.get('content-length')) || 0 } catch { /* 拿不到就算了 */ }
-          const row = Object.assign({ ts: started, ms: Date.now() - started, method, url: clip(url, 500), status: res.status, type: 'fetch', via: 'probe', mime: clip(mime, 80), length: len }, reqHead, reqBody)
+          const row = Object.assign({ ts: started, ms: Date.now() - started, method, ...urlFields(url), status: res.status, type: 'fetch', via: 'probe', mime: clip(mime, 80), length: len }, reqHead, reqBody)
           push(net, row)
           const explicit = respLimit()
           const max = explicit || autoRespLimit(res.status)
@@ -181,7 +187,7 @@
             } catch { /* clone 失败不影响页面请求 */ }
           }
         },
-        (err) => push(net, Object.assign({ ts: started, ms: Date.now() - started, method, url: clip(url, 500), status: null, failed: String((err && err.message) || err), type: 'fetch', via: 'probe' }, reqHead, reqBody)),
+        (err) => push(net, Object.assign({ ts: started, ms: Date.now() - started, method, ...urlFields(url), status: null, failed: String((err && err.message) || err), type: 'fetch', via: 'probe' }, reqHead, reqBody)),
       )
       return p
     }
@@ -221,7 +227,7 @@
           try { len = Number((this.getResponseHeader && this.getResponseHeader('content-length')) || 0) } catch { len = 0 }
           const row = Object.assign({
             ts: info.started, ms: Date.now() - info.started, method: info.method,
-            url: clip(info.url, 500), status, type: 'xhr', via: 'probe',
+            ...urlFields(info.url), status, type: 'xhr', via: 'probe',
             mime: clip(mime, 80), length: len,
             failed: status ? '' : 'network-error',
           }, headerFields(info.headers), info.body || {})

@@ -407,6 +407,52 @@ reset()
   ok(cands[1].index === 1 && /\/one$/.test(cands[1].url), '候选 index:1 与上面一致', JSON.stringify(cands[1]))
 }
 
+/* ------------------------------ 11b3. replay：截断的请求体/URL 默认拒绝（1.22.0） ------------------------------ */
+console.log('11b3) replay · 截断守卫')
+reset()
+{
+  const longBody = 'x'.repeat(3000)
+  emit('Network.requestWillBeSent', {
+    requestId: 'trunc1', type: 'XHR',
+    request: { method: 'POST', url: 'https://example.com/api/trunc-body', headers: { 'Content-Type': 'application/json' }, postData: longBody },
+  })
+  emit('Network.responseReceived', {
+    requestId: 'trunc1',
+    response: { status: 200, statusText: 'OK', mimeType: 'application/json', headers: { 'Content-Type': 'application/json' } },
+  })
+  await new Promise((r) => setTimeout(r, 20))
+
+  const d = await call('networkDetail', { tabId: 7, filter: 'api/trunc-body' })
+  ok(d.ok && d.data.postDataLength === 3000 && d.data.postDataTruncated === true, '记录请求体原长与截断标记', JSON.stringify({ len: d.data && d.data.postDataLength, tr: d.data && d.data.postDataTruncated }))
+
+  const blocked = await call('replay', { tabId: 7, filter: 'api/trunc-body' })
+  ok(blocked.ok === false && blocked.errorCode === 'REPLAY_INCOMPLETE', '截断请求体默认拒绝重放', String(blocked.errorCode))
+  ok(/显式传完整 body/.test(blocked.error || ''), '错误里给出怎么继续', blocked.error)
+
+  const dry = await call('replay', { tabId: 7, filter: 'api/trunc-body', dryRun: true })
+  ok(dry.ok === true && dry.data.bodyTruncated === true && /截断/.test(dry.data.note || ''), 'dryRun 允许看，但标出截断', JSON.stringify(dry.data && { tr: dry.data.bodyTruncated, note: dry.data.note }))
+
+  const full = await call('replay', { tabId: 7, filter: 'api/trunc-body', body: longBody })
+  ok(full.errorCode !== 'REPLAY_INCOMPLETE', '显式完整 body 不再被守卫挡', String(full.errorCode))
+
+  const longUrl = 'https://example.com/api/trunc-url?q=' + 'a'.repeat(700)
+  emit('Network.requestWillBeSent', {
+    requestId: 'trunc2', type: 'XHR',
+    request: { method: 'POST', url: longUrl, headers: { 'Content-Type': 'application/json' }, postData: '{"a":1}' },
+  })
+  emit('Network.responseReceived', {
+    requestId: 'trunc2',
+    response: { status: 200, statusText: 'OK', mimeType: 'application/json', headers: {} },
+  })
+  await new Promise((r) => setTimeout(r, 20))
+  const d2 = await call('networkDetail', { tabId: 7, filter: 'api/trunc-url' })
+  ok(d2.data.urlTruncated === true && d2.data.urlLength === longUrl.length, '记录 URL 原长与截断标记', JSON.stringify({ len: d2.data.urlLength, tr: d2.data.urlTruncated }))
+  const urlBlocked = await call('replay', { tabId: 7, filter: 'api/trunc-url' })
+  ok(urlBlocked.errorCode === 'REPLAY_INCOMPLETE' && /URL/.test(urlBlocked.error || ''), '截断 URL 也默认拒绝', String(urlBlocked.errorCode))
+  const urlFixed = await call('replay', { tabId: 7, filter: 'api/trunc-url', url: longUrl, body: '{"a":1}' })
+  ok(urlFixed.errorCode !== 'REPLAY_INCOMPLETE', '显式完整 url 不再被守卫挡', String(urlFixed.errorCode))
+}
+
 /* ------------------------------ 12b. 协议卡住：必须超时，不许挂死 ------------------------------ */
 console.log('12b) CDP 超时与截图回退')
 reset()

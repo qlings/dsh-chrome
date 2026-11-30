@@ -1584,6 +1584,9 @@ export async function runCommand(cmd) {
           ok: true, source: 'probe', fromProbe: true,
           requestId: row.id || '', rid: probeRid(row), frameId: row.frameId, frameUrl: row.frameUrl,
           method: row.method, url: row.url, status: row.status ?? null, statusText: '',
+          // 1.22.0：探针行也带 URL 原长/截断标记，replay 才能判断能不能原样重放。
+          urlLength: Number.isFinite(Number(row.urlLength)) ? Number(row.urlLength) : String(row.url || '').length,
+          urlTruncated: row.urlTruncated === true,
           failed: row.failed || '',
           ms: row.ms == null ? null : Number(row.ms),
           startedAt: row.ts || null,
@@ -1591,6 +1594,7 @@ export async function runCommand(cmd) {
           requestHeaders: row.headers || {},
           responseHeaders: {},
           postData: row.body || '', postDataTruncated: Boolean(row.bodyTruncated),
+          postDataLength: Number.isFinite(Number(row.bodyLen)) ? Number(row.bodyLen) : String(row.body || '').length,
           body: row.resp || '', bodyLength: Number.isFinite(Number(row.respLen)) ? Number(row.respLen) : String(row.resp || '').length,
           bodyTruncated: Boolean(row.respTruncated),
           bodyAuto: Boolean(row.respAuto),
@@ -1639,6 +1643,8 @@ export async function runCommand(cmd) {
           if (!row) throw error
           rec = {
             source: 'probe', requestId: row.id || '', method: row.method, url: row.url,
+            urlLength: Number.isFinite(Number(row.urlLength)) ? Number(row.urlLength) : String(row.url || '').length,
+            urlTruncated: row.urlTruncated === true,
             status: row.status ?? null, requestHeaders: row.headers || {}, postData: row.body || '',
             postDataTruncated: row.bodyTruncated === true,
             postDataLength: Number.isFinite(Number(row.bodyLen)) ? Number(row.bodyLen) : String(row.body || '').length,
@@ -1662,7 +1668,32 @@ export async function runCommand(cmd) {
           }
         }
         const method = String(p.method || rec.method || 'GET').toUpperCase()
-        const body = p.body != null ? String(p.body) : String(rec.postData || '')
+        const explicitBody = p.body != null
+        const body = explicitBody ? String(p.body) : String(rec.postData || '')
+        // 1.22.0（A3）：CDP 只存请求体前 2000 字、URL 前 500 字。以前没有截断标记，
+        // replay 会把半截请求当原文再发一次——服务端可能按不完整报文处理，甚至半截写入。
+        // 默认拒绝；要真重放就显式传完整 body / url，只想看会发什么用 dryRun。
+        const bodyTruncated = !explicitBody && rec.postDataTruncated === true
+        const explicitUrl = p.url != null && String(p.url) !== ''
+        const targetUrl = explicitUrl ? String(p.url) : String(rec.url || '')
+        const urlTruncated = !explicitUrl && rec.urlTruncated === true
+        const noBodyMethod = ['GET', 'HEAD'].includes(method)
+        if (p.dryRun !== true && (urlTruncated || (bodyTruncated && !noBodyMethod))) {
+          const which = urlTruncated ? 'URL' : '请求体'
+          // 探针只存 1200 字请求体，CDP 存 2000 字；URL 两边都是 500。
+          const limit = urlTruncated ? '500 字' : (rec.source === 'probe' ? '1200 字' : '2000 字')
+          const original = urlTruncated ? rec.urlLength : rec.postDataLength
+          data = {
+            ok: false,
+            errorCode: 'REPLAY_INCOMPLETE',
+            error: `这条请求的${which}超过 ${limit}，抓到的只是截断版（原长 ${original ?? '?'}）。` +
+              `直接重放可能把不完整报文发出去。要真重放：显式传完整 ${urlTruncated ? 'url' : 'body'}；` +
+              '只想看会发什么：加 dryRun:true。',
+            source: rec.source, method, url: targetUrl, bodyTruncated, urlTruncated,
+            bodyLength: Number.isFinite(Number(rec.postDataLength)) ? Number(rec.postDataLength) : body.length,
+          }
+          break
+        }
         const mask = (h) => {
           const out = {}
           for (const [k, val] of Object.entries(h || {})) out[k] = /^(authorization|cookie)$/i.test(k) ? '***' : val
@@ -1670,8 +1701,12 @@ export async function runCommand(cmd) {
         }
         if (p.dryRun === true) {
           data = {
-            ok: true, dryRun: true, source: rec.source, method, url: rec.url,
+            ok: true, dryRun: true, source: rec.source, method, url: targetUrl,
             headers: mask(headers), body: body.slice(0, 1200), bodyLength: body.length,
+            bodyTruncated, urlTruncated,
+            ...(bodyTruncated || urlTruncated
+              ? { note: '抓到的原文是截断版（' + (urlTruncated ? 'URL' : '请求体') + '），真要重放请显式传完整的 ' + (urlTruncated ? 'url' : 'body') + '。' }
+              : {}),
             tab: tabBrief(tab),
           }
           break
@@ -1679,13 +1714,16 @@ export async function runCommand(cmd) {
 
         // 3) 在页面里真发（带 cookie；netBlock 装了规则照样只登记不发送）
         const result = await exec(tab.id, 'inPageReplay', {
-          url: rec.url, method, headers, body, maxChars: p.maxChars,
+          url: targetUrl, method, headers, body, maxChars: p.maxChars,
         }, { timeoutMs: Math.max(4000, Math.min(120000, Number(p.timeoutMs) || 30000)) + 4000, frameId: p.frame })
         // 命令本身算成功（请求确实发出去了），fetch 失败放在 sent:false + error 里
         data = {
-          ...result, ok: true, sent: result.ok !== false, source: rec.source, method, url: rec.url,
-          requestBodyTruncated: rec.postDataTruncated === true,
-          requestBodyLength: Number.isFinite(Number(rec.postDataLength)) ? Number(rec.postDataLength) : body.length,
+          ...result, ok: true, sent: result.ok !== false, source: rec.source, method, url: targetUrl,
+          requestBodyTruncated: bodyTruncated,
+          requestBodyLength: explicitBody
+            ? body.length
+            : (Number.isFinite(Number(rec.postDataLength)) ? Number(rec.postDataLength) : body.length),
+          urlTruncated,
           tab: tabBrief(tab),
         }
         break
