@@ -15,9 +15,8 @@
   'use strict'
 
   // 页面世界拿不到 chrome.runtime，版本只能手写；升级时与 manifest.json 的 version 同步。
-  // 1.21.0 只动了 probe/executor/cdp + lib，页面脚本本身行为没变，但仍要跟着升版本号：
-  // 否则 diag 会一直提示「页面脚本是旧版，按 F5」。
-  const PAGE_VERSION = '1.21.0'
+  // 每次发布都跟着升：否则 diag 会一直提示「页面脚本是旧版，按 F5」。
+  const PAGE_VERSION = '1.22.0'
 
   /* ------------------------------ 帧作用域 ------------------------------
    * 同源 iframe 在门户类页面里是常态（壳页 + 业务 iframe）：以前 read/click/
@@ -1567,16 +1566,22 @@
           if (!/^set-cookie$/i.test(k)) respHeaders[k] = String(v).slice(0, 200)
         })
       } catch { /* 拿不到响应头就算了 */ }
+      const ct = String(respHeaders['content-type'] || '')
+      const looksJson = !readError && Boolean(text) && (/json/i.test(ct) || /^\uFEFF?\s*[{[]/.test(text))
       let json
       let jsonError = ''
-      if (!readError && text) {
-        // 1.19.0：不再因为 saveTo 就强解 JSON——拉 `.js` / `.html` 会刷一排「解析失败」。
-        // 看起来像 JSON 才试（content-type 或首字符）；只有显式 o.json 才把失败当错误报。
-        const ct = String(respHeaders['content-type'] || '')
-        const looksJson = /json/i.test(ct) || /^\uFEFF?\s*[{[]/.test(text)
-        if (o.json === true || looksJson) {
-          try { json = JSON.parse(text) } catch (e) { if (o.json === true) jsonError = String((e && e.message) || e) }
-        }
+      let jsonSize = 0
+      let jsonOmitted = false
+      // 1.22.0（B1）：不再无条件把完整 JSON 回传。以前只要像 JSON 就解析并整包返回，
+      // 绕过 maxChars；大响应会把 /result 撑过桥的 8MB 上限，表现成「浏览器成功、工具超时」。
+      // 现在只有显式 json:true 才解析，且超过 300KB 不回传（标 jsonOmitted）。
+      const JSON_RETURN_MAX = 300000
+      if (o.json === true && !readError && text) {
+        try {
+          json = JSON.parse(text)
+          try { jsonSize = JSON.stringify(json).length } catch { jsonSize = text.length }
+          if (jsonSize > JSON_RETURN_MAX) { json = undefined; jsonOmitted = true }
+        } catch (e) { jsonError = String((e && e.message) || e) }
       }
       return {
         ok: true,
@@ -1584,13 +1589,16 @@
         statusText: res.statusText || '',
         url: res.url || url,
         redirected: res.redirected === true,
-        contentType: String(respHeaders['content-type'] || '').slice(0, 120),
+        contentType: ct.slice(0, 120),
         headers: respHeaders,
         length: text.length,
         body: text.slice(0, max),
         truncated: text.length > max,
+        isJson: looksJson,
         readError,
         ...(json === undefined ? {} : { json }),
+        ...(jsonSize ? { jsonSize } : {}),
+        ...(jsonOmitted ? { jsonOmitted: true } : {}),
         ...(jsonError ? { jsonError } : {}),
         frameUrl: location.href,
         ms: Date.now() - started,

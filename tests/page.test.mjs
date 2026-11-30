@@ -407,4 +407,40 @@ console.log('13) read tables:"rows"')
   ok(rd.text.includes('1 | person | 同步人员'), '正文按行展开', JSON.stringify(rd.text))
   globalThis.document.body = prevBody
 }
+
+/* ---------------- 14. inPageFetch：不再无条件回传完整 JSON（1.22.0） ---------------- */
+console.log('14) inPageFetch · JSON 回传上限')
+{
+  const origFetch = globalThis.fetch
+  const fakeRes = (obj) => ({
+    status: obj.status || 200,
+    statusText: obj.statusText || 'OK',
+    url: obj.url || 'https://example.com/api',
+    redirected: false,
+    headers: { forEach: (cb) => { for (const [k, v] of Object.entries(obj.headers || {})) cb(v, k) } },
+    text: async () => obj.text || '',
+  })
+  const serve = (obj) => { globalThis.fetch = async () => fakeRes(obj) }
+
+  serve({ text: '{"a":1}', headers: { 'content-type': 'application/json' } })
+  const plain = await P.inPageFetch({ url: '/api', json: false })
+  ok(plain.isJson === true && plain.json === undefined, '不主动回传完整 JSON（只标 isJson）', JSON.stringify({ isJson: plain.isJson, json: plain.json }))
+
+  const asked = await P.inPageFetch({ url: '/api', json: true })
+  ok(asked.json && asked.json.a === 1, '显式 json:true 才回传对象')
+
+  serve({ text: 'x'.repeat(400000), headers: { 'content-type': 'text/plain' } })
+  const big = await P.inPageFetch({ url: '/api', json: false })
+  ok(big.json === undefined && big.truncated === true, '大响应只给 body 预览', JSON.stringify({ json: big.json, truncated: big.truncated }))
+
+  serve({ text: JSON.stringify({ arr: Array.from({ length: 80000 }, (_, i) => i) }), headers: { 'content-type': 'application/json' } })
+  const bigJson = await P.inPageFetch({ url: '/api', json: true })
+  ok(bigJson.json === undefined && bigJson.jsonOmitted === true && bigJson.jsonSize > 300000, '超过 300KB 的 JSON 不回传，标 jsonOmitted', JSON.stringify({ omitted: bigJson.jsonOmitted, size: bigJson.jsonSize }))
+
+  serve({ text: 'not json', headers: { 'content-type': 'text/plain' } })
+  const bad = await P.inPageFetch({ url: '/api', json: true })
+  ok(Boolean(bad.jsonError), '显式 json:true 解析失败仍然报 jsonError', bad.jsonError)
+
+  globalThis.fetch = origFetch
+}
 process.exit(fails ? 1 : 0)
