@@ -1579,7 +1579,8 @@
       if (o.json === true && !readError && text) {
         try {
           json = JSON.parse(text)
-          try { jsonSize = JSON.stringify(json).length } catch { jsonSize = text.length }
+          // 用原始正文长度判断体积，别对几十 MB 的对象再 stringify 一遍（白占一倍内存）。
+          jsonSize = text.length
           if (jsonSize > JSON_RETURN_MAX) { json = undefined; jsonOmitted = true }
         } catch (e) { jsonError = String((e && e.message) || e) }
       }
