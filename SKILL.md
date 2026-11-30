@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.20.2）
+# chrome —— 接管本机 Chrome（v1.21.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -65,13 +65,15 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 - 过滤是「先过滤再取最新 N 条」；`unique:true` 去重，`ignore` 排心跳。
 - `networkDetail` 的 `filter` 默认**子串匹配**，`routeActivity/query` 会连 `queryActivityInfo` 一起命中：用 `match:"path"`（忽略 query 的路径相等）或 `match:"regex"`；命中多条时回执会列候选，`index` 就在**filter 命中集合**里数（0=最新，1.19.0 起候选的 index 可直接回传）。
-- 行尾 `#xxx` 是 CDP 的 requestId，`#pN` 是页面探针行的 id：探针行也能 `networkDetail({requestId:"p12"})` / `replay`。
-- **探针行默认没有响应体**（只记请求体/请求头）；要抓“接口报错的返回”，先在页面里 `window.__dshProbeRespLimit = 2000` 再复现一次，或用 `fetch` 直接打这个接口。
+- 行尾 `#xxx` 是 CDP 的 requestId；`#f101:p34` 是页面探针行的 id（`f101` 是帧号，`p34` 是该帧内的序号）。探针行也认三种写法：`networkDetail({requestId:"p34"})`（同名只在一个帧里时才安全）、`{requestId:"f101:p34"}`、`{requestId:"p34",frame:101}`。**同一个 `p34` 在每个帧都会各有一条**，跨帧同名会报 `MULTI_MATCH` 并列出候选，不猜。
+- **回执行尾的 `1234ms` 是耗时**（慢请求或 4xx 才显示），行首的 `[15:26:30.630]` 是**请求发起**时刻，不是返回时刻。`networkDetail` 里会明写「耗时/起/止」。判断"接口不存在还是网关超时"必须先看耗时：15s 左右 → 网关超时页，不是接口没了。
+- `unique`/`collapse` 折叠出来的 `×2` 可能是**隔了几分钟的两次点击**，行尾会带上首尾时刻 `（15:23:46 / 15:26:30）`，别当成重复请求。
+- **探针行的响应体**：正常 200 默认不记（隐私/内存口径）；**4xx/5xx 会自动记前 2000 字**（1.21.0 起），所以网络报错的错误正文通常直接就有。要连 200 的响应体也记：先 `window.__dshProbeRespLimit = 2000` 再复现一次，或用 `fetch` 直接打这个接口。
 - `networkDetail` 支持 `saveTo`（响应体全文落盘，JSON 自动缩进）；`replay` 也支持 `saveTo`。
 - 探针只能记**前 1200 字**请求体（`postDataTruncated`），响应体默认不记；replay 会告警——要完整就显式传 `body`。
 - **`replay` 也接受 `authFrom`**：探针行的 `Authorization` 已被脱敏，直接重放必 401；补 `authFrom:{"key":"m5_token","typeKey":"m5_tokenType"}` 再放。失败响应（≥400 或 HTML 错误页）不会覆盖你指定的 `.json`，会另存为 `xxx.err.html`。
 - 401 先看页面自己的请求头：很多后台只收 POST，GET 会被网关直接 401。
-- **4xx + `text/html` 不等于接口不存在**：内网网关超时（常见 15s）也会返回 404 HTML「Sorry, Page Not Found」；回执里会提示，先看耗时再判断。
+- **4xx + `text/html` 不等于接口不存在**：内网网关超时（常见 15s）也会返回 404 HTML「Sorry, Page Not Found」；先看耗时（行尾 `15012ms` 就是它）再判断。真要确认"接口通不通/报文对不对"，见 `references/mom-backend.md` 的「裸 socket 探测」——浏览器改不了 `Content-Length`/`Host`，这类问题必须用本机 pwsh 发原始 HTTP。
 - 在页面上下文发请求：`fetch`（cookie 自动带、相对地址按当前帧解析）。
   `body` 传对象会自动 JSON 化并补头；**传 JSON 字符串** 1.16.0 起也会识别并补 `Content-Type`。
 - 鉴权：`authFrom:{"key":"m5_token"}` 自动从 localStorage 取令牌加头（值不回显）；带 `typeKey` 时拼成 `Bearer <token>`。
@@ -83,10 +85,11 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 ### 4.1 接口取证：五步，别边猜边试
 
 1. `networkLog`（`unique:true`）确认接口清单和 `moduleCode`/`X-*` 头。
-2. `networkDetail` 抄请求头 + 请求体；`match:"path"` 防串接口。先看行尾有没有 `#id`：有就传 `requestId`，探针行（`#pN`）同理；都没有再用 `filter` + 最新一条。
+2. `networkDetail` 抄请求头 + 请求体；`match:"path"` 防串接口。先看行尾有没有 `#id`：有就传 `requestId`（跨帧同名用 `#f101:p34` 这种写法，或加 `frame`），都没有再用 `filter` + 最新一条。
 3. `fetch` + `authFrom` + `saveTo` 落盘（**每个接口的 `moduleCode` 常常不同**：批量用 `headersList` 与 `urls` 对齐，别为此拆成多次调用）。
 4. 用脚本解析落盘文件核对字段，别 `read` 单行大 JSON。
 5. 要复算就写清公式（来源字段 → 算式 → 期望值），拿同一批多个对象交叉验证，能一次排掉巧合。
+6. **报错是「客户端连不上/被断开」时，别再在浏览器里猜**：用 `references/mom-backend.md` 的裸 socket 脚本，从本机按可控的 `Content-Length`/`Host`/超时重放，量出「多久断、断前有没有字节」——`socket hang up` + 整 60 秒基本就是"声明长度比实际报文大，服务端在等剩下的字节"。
 
 ## 5. 截图与导出
 
@@ -130,7 +133,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | 码 | 处理 |
 |---|---|
 | `NOT_FOUND` | 先 outline/rows，再换 text/rowText；注意 iframe。若是 `networkDetail`，看是不是探针历史行（`#pN`）或响应在 CDP 挂上之前 |
-| `MULTI_MATCH` | 写全条件、`exact:true`、`rowMatch:"equals"` 或 `index` |
+| `MULTI_MATCH` | 写全条件、`exact:true`、`rowMatch:"equals"` 或 `index`；若是 `networkDetail` 的探针 id，改成 `#f101:p34` 或加 `frame` |
 | `ELEMENT_DISABLED` | 先满足前置条件，或 `vue` + `call`；确要硬点 `force:true` |
 | `CLICK_NOT_APPLIED` | 有状态元素改 `check`；加 `expect` 验证 |
 | `PAGE_BUSY` | 等 1~2 秒原样重试（唯一该马上重试的码） |
@@ -154,7 +157,8 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 1.20.0 的改动：`executor.js`（帧已不存在 → `FRAME_STALE`，不再误报成 INJECT_FAILED）+ `lib`（read 回执标出自动下沉的帧、outline 全隐藏时给 eval 打法、replay 失败不覆盖目标文件 + 401 提 authFrom、fetch 批量 `nameFrom`）+ 文档（iframe/隐藏帧/dry-run/wf 取证）→ 扩展重载 + 页面 F5 + 重启 DSH。
 - 1.20.1 的改动：仅 `lib`（`replay` 的 `authFrom` 真正合并进请求头；之前文档写了没实现）→ 重启 DSH 生效。
 - 1.20.2 的改动：仅 `lib`（响应体截断说明区分「回执预览」与「真超过 2MB」）→ 重启 DSH 生效。
-- 判据：`diag` 里 `cs.pageVersion` 应为 `1.20.2`；`status` 里扩展版本 `1.20.2`。
+- 1.21.0 的改动：`probe.js`（4xx/5xx 自动记前 2000 字响应体、version=5）+ `cdp.js`（`ms`/`endedAt`：区分网关 15s 超时和立即 404）+ `executor.js`（探针行跨帧唯一 id `f101:p34`、同名 id 落多帧时报 `MULTI_MATCH` 不再猜）+ `page.js`（版本号）+ `lib`（回执行尾显示 ms、折叠显示首尾时刻、`sourceSearch` 认 `frame` 且业务脚本优先扫、frames 保留完整 path、相对 `saveTo` 打印基准目录）+ 文档（Node-RED 取证、裸 socket 探测）→ 扩展重载 + 页面 F5 + 重启 DSH。
+- 判据：`diag` 里 `cs.pageVersion` 应为 `1.21.0`；`status` 里扩展版本 `1.21.0`。
 
 ## 10. 安全
 

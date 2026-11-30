@@ -92,7 +92,9 @@
 - **frameId 会随导航作废**：业务页 `location.href` 跳转后旧编号立即失效，报 `FRAME_STALE`（不是 CSP）。审批提交这类会跳转的操作，前后各跑一次 `frames`；门户里还可能连带关掉别的业务页（2026-11-27 实测 9 个帧 → 2 个、回到首页），动手前先记下要复用的 URL。
 - 抓接口先 `networkLog`（含各帧），再 `networkDetail` 看请求头，最后 `replay` 原样重发做对照。噪声过滤：`ignore:"i18n|weather|UnhandledMsgCount|heartbeat|unReadCount"`。
 - `networkDetail` 的 `filter` 是子串匹配：`routeActivity/query` 会命中 `queryActivityInfo`，用 `match:"path"` 或 `index` 选（index 在 filter 命中集合里数，0=最新）；响应体要全文就加 `saveTo`。
-- 行尾 `#pN` 是页面探针行：可以直接 `requestId:"pN"`；探针默认不记响应体，要看返回先在页面里 `window.__dshProbeRespLimit = 2000` 再复现。多帧页面里探针 `#pN` 会重名，用 `filter`+`match:"path"` 定位更稳。
+- 行尾 `#f101:p34` 是页面探针行（`f101`=帧号，`p34`=该帧内序号）：`requestId` 可以直接用这种带帧的写法，只给 `p34` 而多个帧都有同名时会报 `MULTI_MATCH` 并列候选（1.21.0 起，之前会静默取到别的帧）。
+- 探针默认不记 200 的响应体（4xx/5xx 会自动记前 2000 字）；要看 200 的返回，先在页面里 `window.__dshProbeRespLimit = 2000` 再复现。
+- 回执行尾的 `1234ms` 是耗时：**15s 左右 = 网关超时页，不是接口不存在**；`networkDetail` 里会写「耗时/起/止」。
 - 一次抓多个接口：`fetch` + `urls` + `saveToDir`，每个接口给一组表头用 `headersList`（与 `urls` 对齐）；同 URL 不同 body 的批量用 `nameFrom:"字段名"`（落盘成 `01_<字段值>.json`）。
 - 需要写操作时先 `netBlock` 只登记，确认提交内容再放行：
 
@@ -109,8 +111,21 @@
 接口管理背后是 Node-RED 4.x（`httpAdminRoot=/flow`、`httpNodeRoot=/esb/api`），流程存在数据库 `flows.flow_data` 里。
 
 - **读单条流程**：`GET /flow/flow/<flow_id>`，返回 `{id,label,disabled,info,nodes:[...]}`（每个节点带 `func`/`url`/`rules`/`wires`）。
+- **一次拿全部流程**（强烈推荐，比逐条快一个数量级）：`GET /flow/flows` 一次返回所有 tab + 节点（实测 240KB），落盘后用脚本解析，比在画布上一点点看省事：
+
+```json
+{"action":"fetch","url":"http://<host>:7077/flow/flows","saveTo":"esb-flows.json"}
+```
+
+```powershell
+# 改前/改后对比同一流程：按 z（tab id）分组、逐节点比 func/url/rules/wires
+$j = Get-Content esb-flows-before.json -Raw -Encoding UTF8 | ConvertFrom-Json
+$j.flows | Where-Object { $_.z -eq '<tabId>' } | ForEach-Object { "$($_.type) | $($_.name) | $($_.id)" }
+```
+
 - **绝对不要** `POST /flow/flows`：那是“保存/部署”，会覆盖线上流程。
 - 判断有没有未保存改动：`RED.nodes.dirty()` 为 false，且部署按钮 class 里含 `disabled`，表示“已部署且无未保存改动”。
+- **画布上的节点是 SVG `<g id="<nodeId>">`**：`dispatchEvent(new MouseEvent('dblclick'))` 不保证打开属性框（实测会撞上别的对话框），读配置请走 `/flow/flows`，别在画布上硬点。
 - **读 debug 面板**（流程调试的现场证据，比猜快得多）：
 
 ```js
@@ -119,6 +134,44 @@
   .slice(-20)
 ```
 
+  ⚠ 只能拿到格式化后的**文本**：DOM 里 jQuery `.data()` 只有 `{source}` 一个字符串，取不到原始 message 对象。要看某个节点的完整 payload，只能读它展开后的文本，或临时加一个 debug 节点（生产环境慎做）。
+- **switch 节点的 `checkall` 是个坑**（1.21.0 记入）：`checkall:"true"` = 命中几条规则就发几个出口（自带说明原文：「可以将节点设置为一旦发现一个匹配的规则，则停止后续的匹配」——停止是需要手动选的）。所以规则必须**互斥**：常见写法是 `eq "success"` + `neq "success"`。写成 `eq "success"` + `neq "error"` 会：成功时两个出口都发（重复响应 / `Cannot set headers after they are sent`），失败时两个都不发（**请求永远没有响应，前端只能等到网关 404**）。排查「页面报 404 但流程日志里有错误」时先看这个。
 - 部署窗口期 http-in 会短暂 404；刚部署完遇到 404 先等一两秒再试。
 - `/esb/api/*` 走网关，约 15s 超时会返回 404 HTML「Sorry, Page Not Found」——不是路由不存在。
-- 流程里 `http request` 报 `RequestError: socket hang up`：多半是上游（NC/WMS）60s 没回，先查上游日志，别在 Node-RED 里反复重试（可能重复建单）。
+- 流程里 `http request` 报 `RequestError: socket hang up`：先别怀疑上游挂了。**最常见的原因是发出去的 `Content-Length` 比实际报文大**（例如函数节点里 `msg.headers = Object.assign({}, msg.headers, …)` 把上一跳 http request 的**响应头**（含 `content-length`）继承了进来 —— Node-RED 会把响应头写回 `msg.headers`，只要你不改动它就被忽略，一旦你复制/改写，它就成了本次请求头）。服务端在等根本不存在的字节，`client_body_timeout`（nginx 默认 60s）一到直接断开 → 客户端看到 `ECONNRESET / socket hang up`，而且**整 60 秒**。修法是 `delete msg.headers;` 再设一个干净的对象。判据和复现见下一节。
+
+## 9. 裸 socket 探测（浏览器做不到的那一类）
+
+浏览器不能设 `Content-Length` / `Host`，跨域还会被 CORS 挡；而"长度头不对 / 网关超时 / 服务端到底收没收到"恰恰只能用原始 HTTP 验证。用本机 pwsh 直接开 TCP：
+
+```powershell
+function Send-Raw($host_, $path, $headers, $body, $timeoutMs) {
+  $bodyBytes = [Text.Encoding]::UTF8.GetBytes($body)
+  $req = "POST $path HTTP/1.1`r`n$headers`r`n`r`n"
+  $reqBytes = [Text.Encoding]::UTF8.GetBytes($req)
+  $c = New-Object Net.Sockets.TcpClient
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $c.Connect($host_, 8010)
+  $ns = $c.GetStream(); $ns.Write($reqBytes,0,$reqBytes.Length); $ns.Write($bodyBytes,0,$bodyBytes.Length); $ns.Flush()
+  $c.ReceiveTimeout = $timeoutMs
+  $buf = New-Object byte[] 65536; $sb = New-Object Text.StringBuilder; $err = ''
+  try { $r = 0; while (($r = $ns.Read($buf,0,$buf.Length)) -gt 0) { [void]$sb.Append([Text.Encoding]::UTF8.GetString($buf,0,$r)); if ($sb.Length -gt 8000) { break } } } catch { $err = $_.Exception.Message }
+  $sw.Stop(); $c.Close()
+  [pscustomobject]@{ ms = $sw.ElapsedMilliseconds; err = $err; resp = $sb.ToString() }
+}
+```
+
+判据（2026-11-30 实测同一台 nginx）：
+
+| 请求 | 结果 | 结论 |
+|---|---|---|
+| 正确 `Content-Length` | 200，几十 ms | 路径/报文都没问题 |
+| `Content-Length` 比实际**小** | 400（`Invalid JSON data: '{…` 被截断） | 快速失败 |
+| `Content-Length` 比实际**大** | **整 60s 无任何响应，然后断开** | 就是 `socket hang up` 的成因 |
+| 浏览器全套头（Host/Cookie/Origin）+ 正确长度 | 200 | 其它头无关，只有长度头致命 |
+
+用法要点：
+
+- 先拿**只读**接口试（如 `query/stock_quant`），别在生产写接口上试头部花样。
+- 想复现"ESB 发出去的那一条"，就把它的报文长度算出来（UTF-8 字节数），再把 `Content-Length` 设成上一条响应头的值。
+- 只改 `Content-Length` 的请求如果服务端已拒绝，就不会落到业务库——可以放心用只读接口验证机制。

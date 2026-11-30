@@ -2,6 +2,25 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.21.0 改了什么（一次 ESB 退库接口 `socket hang up` 排查带出来的）
+
+2026-11-30 查「维修工单备品备件退库提交，接口报 RequestError: socket hang up」：结论很快（流程把上一跳响应头当成本次请求头，`Content-Length` 比报文大 → 服务端等 60s 断开），但取证路上被工具本身拖了好几轮。
+
+| 卡点 | 现在怎么解 |
+|---|---|
+| `networkLog` 行首时间其实是**请求发起**时刻，回执不显示耗时；15s 的网关超时和"立即 404"看起来一模一样，因此误判过一轮 | 行尾加 `1234ms`（慢请求/4xx 才显示）；CDP 侧补 `Network.loadingFinished/loadingFailed` 记 `ms`/`endedAt`；`networkDetail` 明写「耗时/起/止」 |
+| 探针行 id `p34` 是**每帧独立编号**，`networkDetail({requestId:"p34"})` 静默取到 f102 的同号请求（查 f101 的退库接口却拿到 f102 的 `GET /flow/nodes`） | 探针行带跨帧唯一 id `f101:p34`（回执也这么显示）；`requestId` 三种写法都认；同名 id 落多帧且没指定帧时报 `MULTI_MATCH` 并列出候选，不再猜 |
+| 探针默认不记响应体，而 4xx 的正文（nginx 的 `Invalid JSON data`、网关 404 HTML）恰恰是答案；"设了 `__dshProbeRespLimit` 再复现一次"在生产环境不敢做 | **4xx/5xx 自动记前 2000 字**（标 `bodyAuto`）；200 仍默认不记 |
+| `sourceSearch` 忽略 `frame` 参数：在 Node-RED 那个 iframe 里搜，扫的却是顶层门户的 28 个脚本，永远 0 命中 | `frame` 真正传下去，回执写明"在哪个帧搜的/没传 frame 就在主帧" |
+| `sourceSearch` 候选按加载顺序取前 40 个，前 40 个几乎全是 vendor，真正的懒加载组件（`repair-part-in-table.js`）排到 50 名开外 | 业务脚本优先、vendor 靠后；候选超出上限时回执列出"还有哪些没扫"，提示加 `maxFiles`/传 `scripts` |
+| `unique`/`collapse` 把 15:23:46 和 15:26:30 两次提交并成 `×2`，只留最后一条时间，差点当成重复请求 | 折叠时带上首尾时刻 `×2（15:23:46 / 15:26:30）` |
+| `frames` 把 URL 一刀切 120 字，三个业务 iframe 长得一模一样 | 保留完整 path，只压 query |
+| `saveTo:"dsh-work/x.json"` 落到**宿主进程目录**（profile 下），不是会话工作区，回执不说基准 | 文档改正；相对路径的落盘回执追加「按宿主进程目录解析：<dir>」 |
+
+文档：`references/mom-backend.md` 新增「`GET /flow/flows` 一次导出全部流程 + 改前改后 diff」、debug 面板只能拿到文本（取不到原始 message 对象）、画布节点是 SVG 不要硬点、**switch 节点 `checkall` 的互斥陷阱**（`eq success` + `neq error` 会导致成功双发、失败永不响应），以及**裸 socket 探测**整节（浏览器改不了 `Content-Length`/`Host`，四个对照实验直接量出「声明长度偏大 → 整 60s 无响应」）。
+
+> 升级注意：`probe.js`、`cdp.js`、`executor.js`、`page.js` 都有改动 → **重载扩展 + 目标页 F5 + 重启 DSH**。判据：`diag` 里 `cs.pageVersion` 与 `status` 的扩展版本都是 `1.21.0`。探针 `version` 4→5。
+
 ## 1.20.2 改了什么（回执文案说错截断原因）
 
 `replay` / `networkDetail` 不带 `saveTo` 时只给响应体预览，回执却写「超过 2MB 已截断」——实测 15491 字的响应也这么显示，等于把「预览窗口小」说成「响应太大」。
