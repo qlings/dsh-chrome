@@ -138,5 +138,68 @@ console.log('5) 新实例接管同端口（僵尸桥）')
   } finally { await second.stop() }
 }
 
+/* ---------------- 6. 投递确认：ack 后不再重投 ---------------- */
+console.log('6) /ack：确认收到后停止重投')
+{
+  const bridge = new Bridge({ port: 18976 })
+  await bridge.start()
+  try {
+    // 先 poll 一次，让桥认为扩展在线（否则 call 会直接判掉线）
+    await fetch('http://127.0.0.1:18976/poll?ext=t&wait=0').then((r) => r.json())
+    const pending = bridge.call('read', {}, { timeoutMs: 2000, retryMs: 80 }).catch((e) => e)
+    const got = await fetch('http://127.0.0.1:18976/poll?ext=t&wait=0').then((r) => r.json())
+    ok(got && got.cmd && got.cmd.action === 'read', '命令投递出去')
+
+    const acked = await fetch('http://127.0.0.1:18976/ack', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cmdId: got.cmd.id }),
+    }).then((r) => r.json())
+    ok(acked.acked === true, 'ack 被接受')
+    await wait(300)
+    ok(bridge.queue.length === 0, 'ack 后没有重复入队', String(bridge.queue.length))
+
+    await fetch('http://127.0.0.1:18976/result', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cmdId: got.cmd.id, ok: true, data: { ok: true, value: 1 } }),
+    })
+    const res = await pending
+    ok(res && res.ok === true, '调用方拿到结果', JSON.stringify(res).slice(0, 80))
+  } finally { await bridge.stop() }
+}
+
+/* ---------------- 7. 已投递未确认：超时清队列、不重投 ---------------- */
+console.log('7) 已投递未确认：超时后队列不残留')
+{
+  const bridge = new Bridge({ port: 18977 })
+  await bridge.start()
+  try {
+    await fetch('http://127.0.0.1:18977/poll?ext=t&wait=0').then((r) => r.json())
+    const pending = bridge.call('click', {}, { timeoutMs: 700, retryMs: 80 }).catch((e) => e)
+    const got = await fetch('http://127.0.0.1:18977/poll?ext=t&wait=0').then((r) => r.json())
+    ok(Boolean(got.cmd), '命令投递出去')
+
+    const err = await pending
+    ok(err.errorCode === 'COMMAND_TIMEOUT', '超时报 COMMAND_TIMEOUT', err.errorCode)
+    ok(err.detail && err.detail.delivered === true && err.detail.acked === false, '标明已投递但未确认', JSON.stringify(err.detail))
+    ok(bridge.queue.length === 0, '队列没有残留副本', String(bridge.queue.length))
+    ok(/结果未知/.test(err.message), '错误里说清结果未知', err.message)
+  } finally { await bridge.stop() }
+}
+
+/* ---------------- 8. 没投递出去：限次重试后超时清空 ---------------- */
+console.log('8) 未投递：重试有上限，超时清空')
+{
+  const bridge = new Bridge({ port: 18978 })
+  await bridge.start()
+  try {
+    await fetch('http://127.0.0.1:18978/poll?ext=t&wait=0').then((r) => r.json())
+    const err = await bridge.call('read', {}, { timeoutMs: 500, retryMs: 80 }).catch((e) => e)
+    ok(err.errorCode === 'COMMAND_TIMEOUT', '超时', err.errorCode)
+    ok(err.detail && err.detail.delivered === false && err.detail.attempts >= 1, '重试过，但从未投递', JSON.stringify(err.detail))
+    ok(err.detail.attempts <= 3, '重试次数有上限', String(err.detail.attempts))
+    ok(bridge.queue.length === 0, '超时后清空队列', String(bridge.queue.length))
+  } finally { await bridge.stop() }
+}
+
 await wait(10)
 process.exit(fails ? 1 : 0)

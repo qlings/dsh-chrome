@@ -92,6 +92,19 @@ async function postResult(base, cmdId, payload) {
   }, 10000)
 }
 
+/**
+ * 1.22.0：告诉桥「这条命令已经收到了」。
+ * 桥据此停止重投：已投递的命令不再每隔 6 秒重发一次（长命令会堆一串副本，
+ * SW 重启后去重表丢了还可能把写操作再执行一遍）。收不到 ack 也不影响执行。
+ */
+async function postAck(base, cmdId) {
+  await fetchJson(`${base}/ack`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cmdId }),
+  }, 3000)
+}
+
 async function handleCommand(base, cmd) {
   // 探针：不 await，不拖慢执行；桥那边用 /status 的 traces 看断点
   fetchJson(`${base}/trace`, {
@@ -104,6 +117,8 @@ async function handleCommand(base, cmd) {
     await postResult(base, cmd.id, cached.payload).catch(() => {})
     return
   }
+  // 先确认收到再执行：不 await，避免 ack 慢拖住命令本身；失败也不影响执行。
+  postAck(base, cmd.id).catch(() => {})
   const started = Date.now()
   let result
   // 长命令（CDP 截图/导出/等页面）执行期间也要让 SW 有 chrome.* 活动：
