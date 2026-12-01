@@ -121,6 +121,27 @@ ifr.remove()
 - **`orderSort` 基本不生效**：传 `[{"name":"createTime","sort":"asc"}]`（字符串或数组）都试过，返回顺序不变。要「首条数据时间」就翻到**最后一页**取 `min(createTime)`，2 次请求搞定。
 - **默认视图 ≠ 全表**：不少页面默认带状态/部门筛选（订单计划默认「已创建」= 0 条，不带条件是 43 条）。统计全量就传 `conditions:"[]"`，并说明口径。
 
+## 5.2 页面能不能靠 URL 参数筛选：先看它读不读参数
+
+「报表里配个超链接，点过去就是筛好的列表」这类需求，**别先猜 URL 格式**。MOM 的表格组件
+`HSingleTable` 不读 `location.search`：筛选条件来自页面自己的 `defaultFilter`，页面不主动
+`GetQueryString` 就没有任何 URL 能让它「带筛选启动」。查法固定三步（2026-12-01 查「工艺事件」页实测）：
+
+| 步 | 做什么 | 命令 |
+|---|---|---|
+| 1 | 从页面 html 找 `main.js` | `{"action":"fetch","url":"/bsm/html/product-manage/anomalous-event.html","saveTo":"page.html"}` |
+| 2 | 从 `main.js` 找业务 `page.js`（一般同目录 `./page.js`） | `{"action":"fetch","url":"/bsm/js/product-manage/anomalous-event/main.js","saveTo":"main.js"}` |
+| 3 | 在 `page.js` 里搜 `GetQueryString(` / `location.search` / `URLSearchParams` | 有 → 照它的键名传参；没有 → **只能改前端**，别指望配地址 |
+
+顺带记两条结论，省得以后重挖：
+
+- 框架只自动读 `ModuleCode`（决定 `window.PAGECODE` 和请求头 `moduleCode`/`X-Function-Code`），
+  其余参数一律要页面自己取。`window.GetQueryString` / `window.QueryStringToObject` 是 `momv5.js` 给的全局函数。
+- `common.min.js` 里 `#POSTDATA=` / `#POSTOTHER=` 和 `ie("conditions")` 的兜底，只在**调用方没传 data** 时生效；
+  MOM 业务页都会显式传 `pageIndex/pageSize/conditions`，所以这条路走不通。
+- 先验证「接口层能不能精确命中」比改页面快：直接 `fetch` 列表接口，条件写 `name=code, compare=1`（包含），
+  回 `total:1` 就说明只差「页面读参数」这一步（工艺事件页：`POST /api/v1/bsm/WorkOrderAbnormalRecord/query`）。
+
 ## 6. 常见错误对照
 
 | 现象 | 原因 | 处理 |
@@ -223,3 +244,20 @@ function Send-Raw($host_, $path, $headers, $body, $timeoutMs) {
 - 先拿**只读**接口试（如 `query/stock_quant`），别在生产写接口上试头部花样。
 - 想复现"ESB 发出去的那一条"，就把它的报文长度算出来（UTF-8 字节数），再把 `Content-Length` 设成上一条响应头的值。
 - 只改 `Content-Length` 的请求如果服务端已拒绝，就不会落到业务库——可以放心用只读接口验证机制。
+
+## 10. 部署源码定位（只读；改文件属于发布动作，先问）
+
+页面行为跟预期不一致时，先确认**部署的那份代码**长什么样，别拿旧包或记忆猜：
+
+1. 找 nginx 前缀：`ps -ef | grep 'nginx: master'` 拿到 `-p <prefix> -c <conf>`；
+   `<prefix>/conf/conf.d/server.conf` 里通常是 `root ../../pages/apps;`。
+2. URL → 文件：`/bsm/html/x.html` 对应 `<prefix>/../../pages/apps/bsm/html/x.html`
+   （实测在 `/home/dlmes/mom-v5-linux-<ver>/middleware/openresty-<ver>/` 这种位置）。
+3. `pages/apps/bsm` 常常是**软链**到 `mom-bsm-svc-<ver>/bsm`：先 `ls -l pages/apps/bsm` 看指向，
+   读/改都要落到软链目标里那份文件。
+4. 只读取证：`sed -n '80,110p' <file>`、`md5sum <file>`。要和浏览器里凑到的比对，
+   就 `chrome fetch` 同一个 URL 落盘再比 md5——本次两边一致（15288 字），说明没走缓存旧版。
+5. 这些文件**一般 root 所有**：能看不能写。改页面属于发布，必须走用户的发布流程；
+   「直接改线上文件」多数场景是禁止的，别自作主张。
+
+

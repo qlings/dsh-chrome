@@ -2,6 +2,23 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.25.0 改了什么（「报表跳转要带筛选」的排查：被探针 id 撞了一轮）
+
+任务：别的报表要跳到「工艺事件」页，而且落地就得只剩那一条（按编码）。真正花时间的不是业务，
+是**工具给的现场信息不够用**：
+
+| 卡点 | 当时有多难受 | 现在怎么解 |
+|---|---|---|
+| 顶层探针 id 是裸 `p4` | 日志里 `#p4` 其实是**顶层帧**的 `menu_role_tree`；我照它写成 `f4:p4` 去 `networkDetail`，静默拿到 f4 的 `GET /api/v1/bi/weather`，白跑一轮才发现 | 顶层也打成 `#f0:p4`（`probeRid` 一律带帧号）；`networkDetail` 回执写「帧：f0（顶层）· 探针 id f0:p4」；同号探针在别帧也有时列候选并提示「按 f<帧号>:p<n> 重查」 |
+| 要改页面筛选状态，只能手写 vnode BFS | `vue` 只能按 DOM/组件名定位；`searchForm` 这种状态挂在 setup() 组件上，而 `dataOf` 只取 `$data`（setup 组件里是空对象），data 键列表和 pick 全是空的。为拿到它，连写两遍 `_vnode.component → subTree` 遍历 | `vue` 新增 `findKey`（按 setupState/$data 键名找组件，回名字+路径+当前值）；`dataOf` 合并 setupState，setup 组件的数据终于看得见 |
+| 判断「页面支不支持 URL 参数」要手工 fetch 三层 | html → main.js → page.js，还得自己 grep `GetQueryString`；查完才知道 MOM 的 `HSingleTable` 根本不读 URL 参数 | 新增 `snippets/mom-page-probe.js`：一次给出 URL 参数 / `PAGECODE` / 实际调过的接口 / 根组件 / **page.js 里 `GetQueryString` 的命中**；`references/mom-backend.md` 补 §5.2（怎么判断、为什么 `#POSTDATA` 走不通）和 §10（部署源码在服务器哪、只读怎么看） |
+
+自测：`tests/extra.test.mjs` 增 14（顶层 f0 / 同号跨帧提示）、15（findKey 命中与未命中）；
+`tests/schema.test.mjs` 增 1.25.0 四项（探针 id 带帧、`sameIdElsewhere`、`opt.findKey`、schema 有 findKey）。
+
+> 升级注意：`extension/executor.js`、`extension/page.js`、`lib/extra.js`、`lib/index.js` 都有改动 →
+> **重载扩展 + 目标页 F5 + 重启 DSH**。判据：`diag` 的 `cs.pageVersion` 与 `status` 的扩展版本都是 `1.25.0`。
+
 ## 1.24.0 改了什么（统计 220 个菜单的数据量，被自己的工具磨掉一小时）
 
 任务：把 263 行蓝图功能对到系统菜单，并填每个菜单的主表数据量和首条数据时间。活儿能干完，但过程里

@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.23.0）
+# chrome —— 接管本机 Chrome（v1.25.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -32,6 +32,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - **插件自带片段**（首次用到时自动复制到 `~/.dsh/chrome/snippets/`，只补不覆盖，你改过的副本优先）：
   - `mom-api.js` —— 同源后台取数底座：`__post2`（带 MOM 业务头的 POST）、`__probePage`（把页面装进隐藏 iframe，读 performance 拿到它**真实调了哪些接口**）、`__count2`（总数 + 最早创建时间）、`__pickListApi`。
   - `mom-menu-stats.js` —— 按菜单编码批量取数：`__menuData(code,title,link)`，以及分批续跑的 `localStorage.__all` + cursor 模式。
+  - `mom-page-probe.js` —— 业务页体检：URL 参数 / `window.PAGECODE` / 实际调过的 `/api/v1/…` / 根组件 / **page.js 读不读 URL 参数**（`GetQueryString` 命中）。查「能不能靠地址带筛选」先跑它，省三次 fetch（1.25.0）。
   - `dms-api.js` / `nr-list.js` / `nr-export.js` —— MOM 指标管理、Node-RED 导流程。
 - 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
 
@@ -104,6 +105,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 过滤是「先过滤再取最新 N 条」；`unique:true` 去重，`ignore` 排心跳。
 - `networkDetail` 的 `filter` 默认**子串匹配**，`routeActivity/query` 会连 `queryActivityInfo` 一起命中：用 `match:"path"`（忽略 query 的路径相等）或 `match:"regex"`；命中多条时回执会列候选，`index` 就在**filter 命中集合**里数（0=最新，1.19.0 起候选的 index 可直接回传）。
 - 行尾 `#xxx` 是 CDP 的 requestId；`#f101:p34` 是页面探针行的 id（`f101` 是帧号，`p34` 是该帧内的序号）。探针行也认三种写法：`networkDetail({requestId:"p34"})`（同名只在一个帧里时才安全）、`{requestId:"f101:p34"}`、`{requestId:"p34",frame:101}`。**同一个 `p34` 在每个帧都会各有一条**，跨帧同名会报 `MULTI_MATCH` 并列出候选，不猜。
+- **顶层帧也带前缀（1.25.0）**：顶层探针行显示成 `#f0:p4`，以前是裸 `p4`。照裸 `p4` 手写成 `f4:p4` 会拿到 f4 里那条**完全不同的请求**（2026-12-01：`#p4` 是顶层 `menu_role_tree`，写成 `f4:p4` 拿到 f4 的 `GET /api/v1/bi/weather`）。现在 `networkDetail` 回执会写「帧：… · 探针 id f0:p4」，同号在别帧也有时还会列候选提醒。
 - **回执行尾的 `1234ms` 是耗时**（慢请求或 4xx 才显示），行首的 `[15:26:30.630]` 是**请求发起**时刻，不是返回时刻。`networkDetail` 里会明写「耗时/起/止」。判断"接口不存在还是网关超时"必须先看耗时：15s 左右 → 网关超时页，不是接口没了。
 - `unique`/`collapse` 折叠出来的 `×2` 可能是**隔了几分钟的两次点击**，行尾会带上首尾时刻 `（15:23:46 / 15:26:30）`，别当成重复请求。
 - **探针行的响应体**：正常 200 默认不记（隐私/内存口径）；**4xx/5xx 会自动记前 2000 字**（1.21.0 起），所以网络报错的错误正文通常直接就有。要连 200 的响应体也记：先 `window.__dshProbeRespLimit = 2000` 再复现一次，或用 `fetch` 直接打这个接口。
@@ -152,9 +154,11 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 {"action":"vue","selector":".el-table","pick":"AllDataSource"}
 {"action":"vue","tree":true,"maxDepth":3}
 {"action":"vue","selector":"#app","name":"HFormDialog","call":"openDialog","args":["add",{"code":"X"}]}
+{"action":"vue","findKey":"searchForm"}
 ```
 
 - `vue` 回组件名、props、data 键、methods；`call` 优先走 `exposed`，其次 `setupState`/`ctx`。
+- **按状态键找组件用 `findKey`（1.25.0）**：`{"action":"vue","findKey":"searchForm"}` 会在整棵组件树里找 setupState/$data 带这个键的组件，回它的名字、路径和当前值（服务端渲染式页面里，`searchForm`、`defaultFilter` 只挂在 App 组件上，按 DOM 定位拿不到）。比手写 `_vnode.component` → `subTree` 遍历稳，省一轮试错。
 - 弹窗打不开（无 DOM 入口、按钮 disabled）时，用 `call` 调 `openDialog` 一类方法最稳。
 - `app._instance` 常为 null：根实例用 `document.querySelector('#app')._vnode.component`。
 - 无保护的 vnode 递归会把页面卡死；必须带 `seen` + `maxDepth`。
@@ -187,6 +191,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | `FRAME_STALE` | frameId 已作废（iframe 跳转过）：重新 `frames`，别怀疑 CSP |
 | `REPLAY_INCOMPLETE` | 抓到的请求体/URL 被截断，默认不重放：显式传完整 `body`/`url`，或 `dryRun:true` 只看不发 |
 | `TYPE_NOT_APPLIED` | 等元素稳定再填；React/Vue 受控输入用原生 setter |
+| 探针 id 拿到「同号但不同帧」的请求 | **不会报错，是静默取错**。看回执里的「帧：… · 探针 id f4:p4」：顶层是 `f0:pN`，iframe 里是 `f<frameId>:pN`；回执出现「⚠️ 同一个探针号在别的帧也有」就说明你抄错帧了，按候选里的 `f<帧号>:p<n>` 重查（1.25.0） |
 
 验证「成没成」：勾选看 `isChecked`，填表看 `verified`，点击加 `expect`，长文本看 `length`。
 
@@ -206,7 +211,9 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 1.23.0 的改动：`page.js`（pick 不再对字符串按下标取 + `pickMissed`；selector/text/rowText 的 `MULTI_MATCH` 候选带帧标签）+ `lib/actions.js`（`frames` 标 `▶可见` 并点名唯一可见帧；eval 渲染 pick 未命中）+ `lib/extra.js`（vue pick 同修）+ 文档（snippets、标签页切换、多帧同名、配置类走 REST、交付用图）→ 扩展重载 + 页面 F5 + 重启 DSH。
 - 1.24.0 的改动（一次真实任务带出来的四件事：统计 220 个菜单的数据量）：
   `lib/actions.js`（`wait time:N` 不再被 23 秒默认超时截断；`close` 支持 `closeOthers`/`tabIds` 批量；片段首次使用时从包内 seed 到用户目录）+ `lib/extra.js`（`fetch`/`replay` 请求头含非 ISO-8859-1 字符时自动 `encodeURIComponent` 并点名）+ `executor.js`（注入没抢到主线程先自动重试一次，PAGE_BUSY 不再等于「没执行」）+ 新增 `snippets/mom-api.js`、`snippets/mom-menu-stats.js` + 文档（`eval` 也支持 `saveTo`、`__dshChunks` 超时抢救、主列表接口怎么挑）→ 扩展重载 + 页面 F5 + 重启 DSH。
-- 判据：`diag` 里 `cs.pageVersion` 应为 `1.24.0`；`status` 里扩展版本 `1.24.0`。
+- 1.25.0 的改动（一次「报表跳转要带筛选」的排查带出来的三件事）：
+  `executor.js`（探针 id **顶层也带 `f0:`** 前缀；`networkDetail` 带回「同号探针在别的帧」候选）+ `lib/extra.js`（`vue` 新增 `findKey`，可按 setupState/$data 键名定位组件并回值；`dataOf` 合并 setupState，setup 组件的 data 键/pick 不再为空；networkDetail 回执写明「帧 + 探针 id」）+ `lib/index.js`（`findKey` 进 schema）+ 新增 `snippets/mom-page-probe.js` + 文档（`references/mom-backend.md` 增「页面支不支持 URL 参数」与「部署源码定位」两节）→ 扩展重载 + 页面 F5 + 重启 DSH。
+- 判据：`diag` 里 `cs.pageVersion` 应为 `1.25.0`；`status` 里扩展版本 `1.25.0`。
 
 ## 10. 安全
 
