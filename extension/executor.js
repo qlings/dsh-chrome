@@ -160,6 +160,24 @@ async function viaInject(tabId, func, args, world, timeoutMs, frameId) {
 }
 
 /**
+ * 注入没抢到主线程（INJECT_TIMEOUT）时，先自己等 400ms 重试一次，再决定要不要报 PAGE_BUSY。
+ * 1.24.0：以前直接把 PAGE_BUSY 甩给模型，而模型分不清「没执行」还是「执行了没回执」——
+ * 2026-12-01 统计 MOM 菜单数据时，同一条采集命令因此被整条重发了 3 遍（每遍 20 秒起）。
+ */
+async function injectWithBusyRetry(tabId, func, args, world, timeoutMs, frameId) {
+  const first = await viaInject(tabId, func, args, world, timeoutMs, frameId)
+  if (!first || first.ok !== false || first.errorCode !== ERR.INJECT_TIMEOUT) return first
+  await sleep(400)
+  const second = await viaInject(tabId, func, args, world, timeoutMs, frameId)
+  if (second && second.ok !== false) return { ...second, busyRetried: true }
+  if (second && second.errorCode === ERR.INJECT_TIMEOUT) {
+    const busy = await pageBusyError(tabId)
+    return { ...busy, busyRetried: true, error: busy.error + '（已自动等 400ms 重试 1 次，仍没抢到主线程）' }
+  }
+  return second
+}
+
+/**
  * 统一执行入口。
  * @param {number} tabId
  * @param {string} fnName page.js 里的函数名
@@ -181,7 +199,7 @@ async function exec(tabId, fnName, args, opts = {}) {
   // content script（ISOLATED），而 ISOLATED 的 new Function 被扩展自己的 CSP 挡死，
   // 于是「子帧 eval 永远报 EVAL_CSP_BLOCKED」，看起来像页面 CSP（2026-11-21 修）。
   if (frameId != null && Number(frameId) !== 0) {
-    if (world === 'MAIN') return viaInject(tabId, func, args, 'MAIN', timeoutMs, frameId)
+    if (world === 'MAIN') return injectWithBusyRetry(tabId, func, args, 'MAIN', timeoutMs, frameId)
     const viaCs = await viaContentScript(tabId, fnName, args, timeoutMs, frameId)
     if (viaCs && viaCs.ok !== false) return { ...viaCs, via: 'content-script@frame', execFrameId: Number(frameId) }
     if (viaCs && viaCs.errorCode && viaCs.errorCode !== ERR.NO_CONTENT_SCRIPT && viaCs.errorCode !== ERR.NO_RESULT) return viaCs
@@ -190,7 +208,7 @@ async function exec(tabId, fnName, args, opts = {}) {
 
   // eval 类：直接进页面世界
   if (world === 'MAIN') {
-    const r = await viaInject(tabId, func, args, 'MAIN', timeoutMs, null)
+    const r = await injectWithBusyRetry(tabId, func, args, 'MAIN', timeoutMs, null)
     if (r && r.ok !== false) return r
     if (r && r.errorCode !== 'EVAL_CSP_BLOCKED' && r.errorCode !== ERR.INJECT_FAILED && r.errorCode !== ERR.INJECT_TIMEOUT) return r
     // 页面世界也进不去/也禁 eval：退到常驻 content script 试一次（扩展世界也许允许）
@@ -222,7 +240,7 @@ async function exec(tabId, fnName, args, opts = {}) {
   if (r && r.errorCode && r.errorCode !== ERR.NO_CONTENT_SCRIPT && r.errorCode !== ERR.NO_RESULT) return r
 
   // 页面没注入过（扩展刷新前就开着的标签）：executeScript 兜底
-  const r3 = await viaInject(tabId, func, args, 'ISOLATED', timeoutMs, null)
+  const r3 = await injectWithBusyRetry(tabId, func, args, 'ISOLATED', timeoutMs, null)
   if (r3 && r3.ok !== false) return { ...r3, via: 'executeScript' }
   if (r3 && r3.errorCode === ERR.INJECT_TIMEOUT) return await pageBusyError(tabId)
   return r3 || r

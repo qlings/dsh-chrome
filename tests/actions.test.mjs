@@ -177,5 +177,34 @@ const fakeBridge = (handler) => ({ call: async (action, params) => handler(actio
   ok(/字符串不会按下标取/.test(r.message), '点明字符串不能按下标取', r.message)
 }
 
+/* 12. wait time:N 的宿主预算按 N 算，不再被 23 秒默认值截断（1.24.0） */
+{
+  console.log('12) wait time 预算')
+  let seen = null
+  const bridge = { call: async (action, params, opts) => { seen = opts; return { ok: true, tab, matched: 'time', waited: 30, ms: 30000 } } }
+  const r = await performAction(bridge, 'wait', { time: 30 }, { root: 'C:/tmp/chrome-test' })
+  ok(r.ok, 'wait 成功')
+  ok(seen && Number(seen.timeoutMs) >= 30000, 'time:30 的宿主预算 ≥30000ms（以前固定 23000）', seen && seen.timeoutMs)
+}
+
+/* 13. close 支持批量：closeOthers 关掉除活动标签外的全部（1.24.0） */
+{
+  console.log('13) close 批量')
+  const closed = []
+  const bridge = {
+    call: async (action, params) => {
+      if (action === 'tabs') {
+        return { ok: true, tabs: [{ id: 1, active: true, title: '门户' }, { id: 2, title: '探测页' }, { id: 3, title: '临时页' }] }
+      }
+      if (action === 'close') { closed.push(params.tabId); return { ok: true } }
+      return { ok: true }
+    },
+  }
+  const r = await performAction(bridge, 'close', { closeOthers: true }, { root: 'C:/tmp/chrome-test' })
+  ok(r.ok, 'close 批量成功')
+  ok(closed.length === 2 && !closed.includes(1), '只关非活动标签，活动标签保留', JSON.stringify(closed))
+  ok(/成功 2 个/.test(r.message), '回执给出成功数', r.message.split('\n')[0])
+}
+
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')
 process.exit(fails ? 1 : 0)
