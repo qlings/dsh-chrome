@@ -33,6 +33,14 @@
   for (const x of tree.data.datas) byCode[x.code] = x
   const store = JSON.parse(localStorage.getItem('__mdc2') || '{}')
   const start = parseInt(localStorage.getItem('__cursor') || '0', 10)
+  if (start >= ALL.length) {
+    return {
+      cursor: start,
+      total: ALL.length,
+      done: Object.keys(store).length,
+      hint: '已经是最后一批了。要重跑：localStorage.setItem("__cursor","0")（结果仍在 __mdc2 里）',
+    }
+  }
   const batch = ALL.slice(start, start + N)
   const bad = []
   for (const c of batch) {
