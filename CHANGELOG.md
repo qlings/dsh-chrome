@@ -2,6 +2,27 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.23.0 改了什么（一次 MOM 指标管理配置带出来的三处误读）
+
+这次在 MOM 门户里连建 2 个数据模型 + 5 条指标，全程跨 5 个业务 iframe。功能都能干，但有三处
+「工具给出的信息不够，只能靠猜」的地方，各补一刀：
+
+| 卡点 | 现在怎么解 |
+|---|---|
+| `eval` 返回字符串时 `pick:"0"` 静默取到**首字符**（`'{"a":1}'` → `{`）。字符串可按下标访问，路径 walk 就真的取到了，看着像命中 | `page.js` 的 pick 只在对象/数组上走路径，命中不到就回 `pickMissed`+`pickKind`；`lib/actions.js` 把它渲染成「pick「0」没命中：结果是 string，字符串不会按下标取（1.23.0 起不再返回首字符）」。`vue` 的 pick（`lib/extra.js`）同样处理 |
+| `frames` 里「可见」是隐式的（没后缀=可见）。实测 22 个帧、21 个带「不可见」，唯一能用的那帧只能靠排除法找 | 可见帧显式标 `· ▶可见`；页头给「（可见 N）」；只剩一个可见帧时底部直接点名 `唯一可见帧是 frame=64` |
+| `MULTI_MATCH` 候选只是 `0. span「X」（不可见）`，不说是哪个 iframe。门户页 5 个业务 iframe 各带一份同名元素，看不出该传哪个 `frame`，只能改道 eval | 候选前缀加帧标签 `〔iframe-id 或 src 路径〕`；命中跨帧时错误文案补一句「命中跨 N 个帧：…，用 frame=<id> 限定」。selector / text / rowText 三条 MULTI_MATCH 路径都带 |
+
+文档：`SKILL.md` 补四节——**snippets 用法**（`~/.dsh/chrome/snippets/<name>.js` + `eval snippet:"name"`，刷新后重跑一次即可；
+以前全文没提，只能从工具 schema 里发现）、**门户标签页切换**（`span.el-tag.iframeTag`、菜单搜索框、F5 后 frameId 与页面内变量全失效）、
+**多帧同名元素**（`click/query` 也吃 `frame`，跨帧同名先限定帧）、**配置类任务优先走页面自身 REST 再回 UI 核对**；
+`§5` 补「交付文档用图：clip 内容区 + scale 保持 1」。
+
+自测：`tests/actions.test.mjs` 增加 10) 可见帧标记、11) pick 未命中两项断言。
+
+> 升级注意：`page.js`（pick + MULTI_MATCH）、`lib/actions.js`（frames/pick 文案）、`lib/extra.js`（vue pick）都有改动 →
+> **重载扩展 + 目标页 F5 + 重启 DSH**。判据：`diag` 里 `cs.pageVersion` 与 `status` 的扩展版本都是 `1.23.0`。
+
 ## 1.22.0 改了什么（一次安全与可靠性复查带出来的）
 
 这一版不加新动作，修的是四处「会悄悄做错事」的地方：

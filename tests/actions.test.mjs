@@ -140,5 +140,42 @@ const fakeBridge = (handler) => ({ call: async (action, params) => handler(actio
   ok(/你传的是 frame=173/.test(r.message), '提醒传的帧不是读到的帧')
 }
 
+/* 10. frames 显式标出可见帧；只剩一个可见帧时直接点名（1.23.0） */
+{
+  console.log('10) frames 可见帧标记')
+  const bridge = fakeBridge((action) => {
+    if (action !== 'frames') throw new Error('unexpected ' + action)
+    return {
+      ok: true, tab, count: 3,
+      frames: [
+        { frameId: 0, parentFrameId: -1, url: 'http://x/', title: '门户', textLength: 98, visible: false },
+        { frameId: 2, parentFrameId: 0, url: 'http://x/a.html', title: '数据模型', textLength: 345, visible: false },
+        { frameId: 64, parentFrameId: 0, url: 'http://x/b.html', title: '指标数据', textLength: 2871, visible: true },
+      ],
+    }
+  })
+  const r = await performAction(bridge, 'frames', { tabId: 7 }, { root: 'C:/tmp/chrome-test' })
+  ok(r.ok, 'frames 成功')
+  ok(/▶可见/.test(r.message), '可见帧显式标注（不再"没后缀=可见"）', r.message)
+  ok(/（可见 1）/.test(r.message), '页头给出可见数量', r.message.split('\n')[0])
+  ok(/唯一可见帧是 frame=64/.test(r.message), '唯一可见帧直接点名', r.message)
+}
+
+/* 11. eval 的 pick 没命中要说话：字符串不能按下标取（1.23.0） */
+{
+  console.log('11) pick 未命中')
+  const bridge = fakeBridge((action) => {
+    if (action !== 'eval') throw new Error('unexpected ' + action)
+    return {
+      ok: true, tab, type: 'string', value: '{"a":1}', world: 'MAIN',
+      picked: '0', pickMissed: true, pickKind: 'string',
+    }
+  })
+  const r = await performAction(bridge, 'eval', { code: 'JSON.stringify({a:1})', pick: '0' }, { root: 'C:/tmp/chrome-test' })
+  ok(r.ok, 'eval 本身仍成功')
+  ok(/pick「0」没命中/.test(r.message), '明确说 pick 没命中', r.message)
+  ok(/字符串不会按下标取/.test(r.message), '点明字符串不能按下标取', r.message)
+}
+
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')
 process.exit(fails ? 1 : 0)

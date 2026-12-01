@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.22.0）
+# chrome —— 接管本机 Chrome（v1.23.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -21,6 +21,16 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 4. 用户说「三个界面都打开了」而 `tabs` 只有一两个 → **那不是三个标签，是同一个壳页里的三个 iframe**，直接 `{"action":"frames"}`（§3）。
 
 版本错位：`pageVersion` < 扩展版本 → 让用户 F5；扩展版本旧 → 重载扩展（`chrome://extensions` 刷新箭头）。
+
+## 0.5 片段（snippets）：常用脚本别每次重贴
+
+把反复用的页面内脚本存到 `~/.dsh/chrome/snippets/<name>.js`，用 `{"action":"eval","snippet":"<name>"}` 调用；
+片段里写 `{{key}}`，调用时用 `vars` 替换：`{"action":"eval","snippet":"x","vars":{"key":"v"}}`。`snippet:"?"` 列出已有片段。
+
+- 典型用途：建 `window.__api` 这类页面内 helper、批量取数、备份流程的第一步。
+- **页面 F5 之后 `window` 上的变量会没，但片段文件还在**——重跑一次 snippet 就恢复，比每次把代码贴一遍省事。
+- 现成可抄：`dms-api.js`（MOM 指标管理 REST helper）、`nr-list.js` / `nr-export.js`（Node-RED 导流程）。
+- 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
 
 ## 1. 看页面：outline → rows → read
 
@@ -41,6 +51,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | 按行定位 | `rowText` + `rowMatch:"equals"`；命中多行可加 `index`（1.16.0 起支持） |
 | 禁用元素 | 1.16.0 起直接报 `ELEMENT_DISABLED`，不再假装点成功；确要硬点加 `force:true` |
 | 浮层/下拉 | 选择器加 `:not([style*="display: none"])`，或先筛可见元素再给 ref |
+| 配置类任务（建对象/改配置） | **优先走页面自身的 REST**（`eval` 里同源 `fetch` + 登录态），保存后回 UI 列表核对；比在隐藏 iframe 里点 Element Plus 表单稳得多 |
 
 **disabled 的正确解法**：先满足前置条件（表格先选中一行、勾选一条），或 `vue` + `call` 调组件方法；不要 `el.disabled=false` 后 `click()`——Vue 不认，弹窗不会开。
 
@@ -54,6 +65,13 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 跨域 iframe 读不到 DOM：只能让脚本在该帧执行，或让用户把 iframe 开成独立标签。
 - **frameId 会随导航作废**：iframe 里的页面提交/跳转后（审批页点完「同意」常会 `location.href` 跳走），旧 frameId 立刻失效，再操作报 `FRAME_STALE`（不是 CSP，也不是「页面不让注入」）。提交类操作前后各跑一次 `frames`。
 - **隐藏 iframe 点不到**：`display:none` 的帧里 `outline` 会列 0 个（回执会写「元素全部被判为隐藏」），`click` 也点不到。打法：`eval` 在该帧里 `document.querySelector(...).click()`，弹窗用 `.el-dialog` 按文字找按钮，**提交后必须用 `networkLog` 回查接口真的发了**（配方见 `references/tables-dialogs.md`）。
+- **门户标签页怎么切**（MOM/perf 这类壳页实测）：顶部那排页签是 `span.el-tag.iframeTag`，直接 `eval` 点它最稳——
+  `[...document.querySelectorAll('span.el-tag.iframeTag')].find(e=>e.textContent.trim()==='指标数据').click()`；
+  没打开过的页面用顶部菜单搜索框（placeholder「请输入关键字搜索菜单」）输入名字再点结果。
+  **切页签不会刷新页面**，但 **F5 会**：frameId 全部作废、`window.__xxx` 也丢，重新 `frames` + 重跑 snippet。
+- **多帧同名元素**：`click text:"X"` 会在所有同源 iframe 里找，门户里 5 个业务帧各有一份同名元素时就是 `MULTI_MATCH`。
+  1.23.0 起候选会带帧标签 `〔iframe-id 或 src〕`，并提示「命中跨 N 个帧」；这时给 `click`/`query`/`type` 传 `frame:<id>` 就能限定单帧
+  （`frames` 里标 `▶可见` 的就是当前前台页；只剩一个可见帧时回执会直接点名）。
 
 ## 4. 网络：先看请求头，再怀疑数据
 
@@ -105,6 +123,8 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - `clip` 是 CSS 像素，文件名里的 `宽x高` 是设备像素（DPR=2 时 1920×900 → 3840×1800）。
 - 偶发「四宫格/残影」：重拍一次；批量截图前先 `wait time:0.3` 或等元素稳定。
 - 元素截图会先滚进视口再按文档坐标裁；`fullPage` 超时会退回视口截图（回执会写）。
+- **写进交付文档的图**：`clip` 到内容区（如 `{"x":0,"y":30,"width":1460,"height":430}`）+ `scale` 保持 1（默认就是 1，别缩到 0.5/0.6，进 Word 会糊）；
+  截图前先点「刷新」并切到目标分类，避免截到无关行。
 
 ## 6. Vue 页面：读状态、调方法
 
@@ -135,7 +155,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | 码 | 处理 |
 |---|---|
 | `NOT_FOUND` | 先 outline/rows，再换 text/rowText；注意 iframe。若是 `networkDetail`，看是不是探针历史行（`#pN`）或响应在 CDP 挂上之前 |
-| `MULTI_MATCH` | 写全条件、`exact:true`、`rowMatch:"equals"` 或 `index`；若是 `networkDetail` 的探针 id，改成 `#f101:p34` 或加 `frame` |
+| `MULTI_MATCH` | 写全条件、`exact:true`、`rowMatch:"equals"` 或 `index`；候选前缀是帧标签 `〔iframe〕`，跨帧同名就给 `click`/`query` 传 `frame:<id>`（1.23.0）；若是 `networkDetail` 的探针 id，改成 `#f101:p34` 或加 `frame` |
 | `ELEMENT_DISABLED` | 先满足前置条件，或 `vue` + `call`；确要硬点 `force:true` |
 | `CLICK_NOT_APPLIED` | 有状态元素改 `check`；加 `expect` 验证 |
 | `PAGE_BUSY` | 等 1~2 秒原样重试（唯一该马上重试的码） |
@@ -162,7 +182,8 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 1.20.2 的改动：仅 `lib`（响应体截断说明区分「回执预览」与「真超过 2MB」）→ 重启 DSH 生效。
 - 1.21.0 的改动：`probe.js`（4xx/5xx 自动记前 2000 字响应体、version=5）+ `cdp.js`（`ms`/`endedAt`：区分网关 15s 超时和立即 404）+ `executor.js`（探针行跨帧唯一 id `f101:p34`、同名 id 落多帧时报 `MULTI_MATCH` 不再猜）+ `page.js`（版本号）+ `lib`（回执行尾显示 ms、折叠显示首尾时刻、`sourceSearch` 认 `frame` 且业务脚本优先扫、frames 保留完整 path、相对 `saveTo` 打印基准目录）+ 文档（Node-RED 取证、裸 socket 探测）→ 扩展重载 + 页面 F5 + 重启 DSH。
 - 1.22.0 的改动：`cdp.js`/`probe.js`/`executor.js`（请求体/URL 截断标记、replay 截断守卫、`url` 覆盖）+ `page.js`（fetch 不再无条件回传完整 JSON，超 300KB 标 `jsonOmitted`）+ `background.js`（`/ack` 投递确认）+ `lib`（桥超时清队列、重投只限未投递且最多 3 次；fetch/networkDetail/replay 落盘统一错误页/截断另存 + 原子写）+ 文档（高危动作、历史文档标注、安装/端口说明）→ 扩展重载 + 页面 F5 + 重启 DSH。
-- 判据：`diag` 里 `cs.pageVersion` 应为 `1.22.0`；`status` 里扩展版本 `1.22.0`。
+- 1.23.0 的改动：`page.js`（pick 不再对字符串按下标取 + `pickMissed`；selector/text/rowText 的 `MULTI_MATCH` 候选带帧标签）+ `lib/actions.js`（`frames` 标 `▶可见` 并点名唯一可见帧；eval 渲染 pick 未命中）+ `lib/extra.js`（vue pick 同修）+ 文档（snippets、标签页切换、多帧同名、配置类走 REST、交付用图）→ 扩展重载 + 页面 F5 + 重启 DSH。
+- 判据：`diag` 里 `cs.pageVersion` 应为 `1.23.0`；`status` 里扩展版本 `1.23.0`。
 
 ## 10. 安全
 

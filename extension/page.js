@@ -16,7 +16,7 @@
 
   // 页面世界拿不到 chrome.runtime，版本只能手写；升级时与 manifest.json 的 version 同步。
   // 每次发布都跟着升：否则 diag 会一直提示「页面脚本是旧版，按 F5」。
-  const PAGE_VERSION = '1.22.0'
+  const PAGE_VERSION = '1.23.0'
 
   /* ------------------------------ 帧作用域 ------------------------------
    * 同源 iframe 在门户类页面里是常态（壳页 + 业务 iframe）：以前 read/click/
@@ -401,6 +401,29 @@
       for (const item of docs) if (item.doc === el.ownerDocument) return item.frame
       return null
     }
+    // 1.23.0：候选里标出「这个元素在哪个 iframe」。门户页常有 5 个业务 iframe 各带一份同名元素，
+    // 以前只给「0. span「X」（不可见）」，看不出该传哪个 frame，只能靠排除法或改道 eval。
+    const frameTagOf = (el) => {
+      const f = frameOfEl(el)
+      if (!f) return ''
+      const raw = String(f.id || f.title || f.src || '')
+      const label = raw.replace(/^https?:\/\/[^/]+/, '').replace(/\?.*$/, '')
+      return '〔' + (label.slice(0, 36) || 'iframe') + '〕'
+    }
+    const frameTagsOf = (els) => {
+      const tags = []
+      for (const el of els) {
+        const t = frameTagOf(el) || '〔顶层〕'
+        if (!tags.includes(t)) tags.push(t)
+      }
+      return tags
+    }
+    const frameHintOf = (els) => {
+      const tags = frameTagsOf(els)
+      return tags.length > 1
+        ? `命中跨 ${tags.length} 个帧：${tags.join(' ')}。要只在一个帧里找，给 click/query 传 frame=<id>（帧号用 action=frames 查，标 ▶可见 的那个通常就是你要的）`
+        : ''
+    }
     const found = locate(opts)
     if (!found.el) return { ok: false, ...found }
     const el = found.el
@@ -577,14 +600,16 @@
           if (visible.length === 1) {
             return { el: visible[0], how: 'selector+visible', matched: nodes.length, autoVisible: true }
           }
-          const cands = nodes.slice(0, 6).map((n, k) => k + '. ' + String(n.innerText || n.value || n.tagName || '').replace(/\s+/g, ' ').trim().slice(0, 40) + (isVisibleEl(n) ? '' : '（不可见）'))
+          const cands = nodes.slice(0, 6).map((n, k) => k + '. ' + frameTagOf(n) + String(n.innerText || n.value || n.tagName || '').replace(/\s+/g, ' ').trim().slice(0, 40) + (isVisibleEl(n) ? '' : '（不可见）'))
           return {
             el: null,
             errorCode: 'MULTI_MATCH',
             error: '选择器「' + o.selector + '」命中 ' + nodes.length + ' 个元素' +
               (visible.length > 1 ? '（其中 ' + visible.length + ' 个都可见）' : '') +
-              '，不敢乱点。候选：' + cands.join(' / ') + '。把选择器写细，或加 index 指定第几个。',
+              '，不敢乱点。候选：' + cands.join(' / ') + '。把选择器写细，或加 index 指定第几个。' +
+              (frameHintOf(nodes) ? ' ' + frameHintOf(nodes) : ''),
             candidates: cands,
+            frames: frameTagsOf(nodes),
             matched: nodes.length,
             visible: visible.length,
           }
@@ -649,13 +674,15 @@
           if (visible.length === 1) {
             return { el: visible[0], how: 'text+visible', textMatches: pickedList.length, autoVisible: true }
           }
-          const cands = pickedList.slice(0, 8).map((el, k) => k + '. ' + el.tagName.toLowerCase() + '「' + clipText(el) + '」' + (isVisibleEl(el) ? '' : '（不可见）'))
+          const cands = pickedList.slice(0, 8).map((el, k) => k + '. ' + frameTagOf(el) + '「' + clipText(el) + '」' + (isVisibleEl(el) ? '' : '（不可见）'))
           return {
             el: null,
             errorCode: 'MULTI_MATCH',
             error: '文字「' + norm(o.text) + '」命中 ' + pickedList.length + ' 个元素，不敢乱点。候选：' + cands.join(' / ') +
-              '。加 index 指定第几个（从 0 开始），或加 exact:true 精确匹配，或改用 selector / ref / rowText。',
+              '。加 index 指定第几个（从 0 开始），或加 exact:true 精确匹配，或改用 selector / ref / rowText。' +
+              (frameHintOf(pickedList) ? ' ' + frameHintOf(pickedList) : ''),
             candidates: cands,
+            frames: frameTagsOf(pickedList),
             matched: pickedList.length,
             visible: visible.length,
           }
@@ -716,13 +743,15 @@
           const idx = Math.max(0, Number(o.index) || 0)
           if (idx < pick.length) return { el: pick[idx], how: 'row+index', rowMatches: pick.length }
         }
-        const cands = pick.slice(0, 6).map((r) => rowText(r).slice(0, 50))
+        const cands = pick.slice(0, 6).map((r) => frameTagOf(r) + rowText(r).slice(0, 50))
         return {
           el: null,
           errorCode: 'MULTI_MATCH',
           error: '「' + needle + '」命中 ' + pick.length + ' 行，不敢乱点。候选：' + cands.join(' / ') +
-            '。把 rowText 写全，或用 rowMatch:"equals"，或加 index 指定第几个（从 0 开始）。',
+            '。把 rowText 写全，或用 rowMatch:"equals"，或加 index 指定第几个（从 0 开始）。' +
+            (frameHintOf(pick) ? ' ' + frameHintOf(pick) : ''),
           candidates: cands,
+          frames: frameTagsOf(pick),
           matched: pick.length,
         }
       }
@@ -1311,26 +1340,36 @@
       if (runId) registry[runId] = { ...(registry[runId] || {}), done: true, finishedAt: Date.now() }
       // pick：只要结果里的一条路径（a.b[0].c / rows[*].code），省掉「先回全量再自己筛」。
       // 解析失败就当没写 pick，别让一个手滑的路径把整个 eval 判成失败（2026-11-21 加）。
+      let pickMissed = false
+      let pickKind = ''
       if (opts.pick) {
+        const original = value
+        const originalKind = original === null ? 'null' : Array.isArray(original) ? 'array' : typeof original
         const parts = String(opts.pick).replace(/\[(\d+|\*)\]/g, '.$1').split('.').filter((s) => s !== '')
         const walk = (v, i) => {
           if (i >= parts.length) return v
           if (v == null) return undefined
+          // 1.23.0：只有对象/数组才能按路径取。以前对字符串也 v[key]，
+          // 于是 eval 返回 '{"a":1}' 时 pick:"0" 静默给出 "{"，看着像取到了却只有一个字符。
+          if (typeof v !== 'object') return undefined
           const key = parts[i]
           if (key === '*') {
             if (Array.isArray(v)) return v.map((x) => walk(x, i + 1))
-            if (typeof v === 'object') {
-              const out = {}
-              for (const k of Object.keys(v)) out[k] = walk(v[k], i + 1)
-              return out
-            }
-            return undefined
+            const out = {}
+            for (const k of Object.keys(v)) out[k] = walk(v[k], i + 1)
+            return out
           }
           return walk(v[key], i + 1)
         }
-        try { value = walk(value, 0) } catch { /* 路径不合法：按原值返回 */ }
+        try {
+          const picked = walk(value, 0)
+          if (picked === undefined && original !== undefined) { pickMissed = true; pickKind = originalKind }
+          value = picked
+        } catch { /* 路径不合法：按原值返回 */ }
       }
-      const pickedField = opts.pick ? { picked: opts.pick } : {}
+      const pickedField = opts.pick
+        ? { picked: opts.pick, ...(pickMissed ? { pickMissed: true, pickKind } : {}) }
+        : {}
       if (value === undefined) return { ok: true, runId, value: undefined, type: 'undefined', ...pickedField }
       let json
       try { json = JSON.stringify(value) } catch { json = undefined }
