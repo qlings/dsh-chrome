@@ -468,11 +468,15 @@ async function readProbeAll(tabId) {
  * 探针行的「跨帧唯一 id」：`p34` 是**每帧独立编号**的，同一个标签页里 f101 和 f102
  * 可以各有一条 p34。1.21.0 起回执里显示成 `f101:p34`，networkDetail / replay 也认这种写法。
  * （2026-11-30 查退库接口时踩过：查 f101 的 `#p34` 拿到了 f102 的 GET /flow/nodes，白跑一轮。）
+ *
+ * 1.25.0：**顶层帧也带前缀**（`f0:p4`）。以前 f0 只显示裸 `p4`，而 iframe 里的 p4 是
+ * 另一条请求——2026-12-01 查 MOM 菜单接口时，把顶层的 `#p4` 写成 `f4:p4` 去取，
+ * 静默拿到了 f4 的 `GET /api/v1/bi/weather`，白跑一轮。
  */
 const probeRid = (row) => {
   if (!row || !row.id) return ''
   const fid = Number(row.frameId || 0)
-  return fid > 0 ? `f${fid}:${row.id}` : String(row.id)
+  return `f${fid}:${row.id}`
 }
 
 /** 解析 requestId：`f101:p34` / `101:p34` / `p34`。不带帧前缀时 frameId 为 null。 */
@@ -515,6 +519,14 @@ function pickProbeRow(rows, p) {
       new Error(`requestId "${p.requestId}" 在多个帧里各有一条，不知道该取哪条：\n  ${cands.join('\n  ')}\n用 f<frameId>:${parseProbeRid(p.requestId).id} 指明帧，或加 frame 参数。`),
       { errorCode: 'MULTI_MATCH', candidates: cands },
     )
+  }
+  // 1.25.0：带了帧前缀、但同号探针在别的帧也有 —— 记下来，回执里提醒「别抄错帧」。
+  // 这次的坑就是照 `#p4`（顶层）去查，却写成 `f4:p4`，静默拿到 f4 的天气接口。
+  if (row && wantId && wantId.frameId != null) {
+    const others = list.filter((r) => r && String(r.id || '') === wantId.id && Number(r.frameId || 0) !== wantId.frameId)
+    if (others.length) {
+      row.sameIdElsewhere = others.slice(0, 4).map((r) => `${probeRid(r)} ${r.method || ''} ${r.status == null ? '?' : r.status} ${String(r.url || '').slice(0, 120)}`)
+    }
   }
   if (!row && p.index != null) row = list[list.length - 1 - Math.max(0, Number(p.index) || 0)] || null
   // 只在没指定 requestId 时才允许「最后一条」兜底：指定了 id 还兜底等于又指错。
@@ -1601,6 +1613,8 @@ export async function runCommand(cmd) {
         data = {
           ok: true, source: 'probe', fromProbe: true,
           requestId: row.id || '', rid: probeRid(row), frameId: row.frameId, frameUrl: row.frameUrl,
+          // 1.25.0：同号探针在别的帧也有一条时，把候选带给回执（防止抄错帧还看不出来）。
+          sameIdElsewhere: Array.isArray(row.sameIdElsewhere) ? row.sameIdElsewhere : [],
           method: row.method, url: row.url, status: row.status ?? null, statusText: '',
           // 1.22.0：探针行也带 URL 原长/截断标记，replay 才能判断能不能原样重放。
           urlLength: Number.isFinite(Number(row.urlLength)) ? Number(row.urlLength) : String(row.url || '').length,
