@@ -2,6 +2,26 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.24.0 改了什么（统计 220 个菜单的数据量，被自己的工具磨掉一小时）
+
+任务：把 263 行蓝图功能对到系统菜单，并填每个菜单的主表数据量和首条数据时间。活儿能干完，但过程里
+有一半时间花在**跟工具较劲**上，而不是在业务上：
+
+| 卡点 | 当时有多难受 | 现在怎么解 |
+|---|---|---|
+| 不知道 `eval` 也支持 `saveTo` | 153 条采集结果搬不出浏览器，最后**起了一个本地 HTTP server（127.0.0.1:8799）**让页面 `POST` 落盘。`lib/actions.js` 里其实早就接了 `eval` 的 `saveTo`，超时还会把 `window.__dshChunks` 抢救成 `.partial.json` | `SKILL.md` 新增 **§0.6 长任务**：`eval` + `saveTo` + `__dshChunks` 三件套写清楚；schema 的 `saveTo` 描述补上 eval/value/screenshot |
+| `wait time:30` 必然失败 | 宿主超时算的是 `(timeoutMs || 15000) + 8000`，**根本没看 `time`**，`wait time:30` 23 秒就被判 `COMMAND_TIMEOUT`；文档还写着「≤30」 | `lib/actions.js` 按 `time*1000+4000` 给预算；schema 改「≤120」 |
+| `PAGE_BUSY` 分不清「跑没跑」 | 采集命令被拒后，两分钟后在 localStorage 里看到了那批结果——**它其实执行了**。于是同一条命令重发 3 遍，每遍 20 秒起 | `executor.js` 注入没抢到主线程时**先等 400ms 重试一次**；错误提示改成「报错不代表没执行，先查结果」 |
+| 一个页面的 XHR 里挑不出主列表接口 | 页面先打 `v_bd_dict`、`v_bd_factory_tree` 这些基础接口，同样 `code:0`。第一版按「第一个成功」选，**维修工单选到字典得 2503、设备台账选到设备类别得 640**，返工整轮 | `references/mom-backend.md` 新增 **§5.1**：排除清单 + 优先级 + 四个真实错值对照；配套 `snippets/mom-api.js`、`snippets/mom-menu-stats.js` |
+| 探测脚本只能用一次 | 三个脚本（探测/批量/续跑）是现场手写的，刷新页面就没了，换机器更别说 | 插件新增 `snippets/` 目录，首次用到时**自动 seed 到 `~/.dsh/chrome/snippets`**（只补不覆盖，用户改过的优先） |
+| 中文请求头直接把请求打死 | `X-Operator: 李民` → `String contains non ISO-8859-1 code point`，报错不说是哪个头，只能自己 `encodeURIComponent` | `lib/extra.js` 的 `fetch`/`replay` 自动编码并点名改过哪些键 |
+| 临时标签一个个关 | 批量探测开了 5 个标签，`close` 一次只能关一个 | `close` 支持 `{closeOthers:true}` / `{tabIds:[...]}` |
+
+自测：`tests/actions.test.mjs` 增 wait 预算与 close 批量两项断言。
+
+> 升级注意：`executor.js`、`lib/actions.js`、`lib/extra.js`、`lib/index.js` 都有改动 →
+> **重载扩展 + 目标页 F5 + 重启 DSH**。判据：`diag` 的 `cs.pageVersion` 与 `status` 的扩展版本都是 `1.24.0`。
+
 ## 1.23.0 改了什么（一次 MOM 指标管理配置带出来的三处误读）
 
 这次在 MOM 门户里连建 2 个数据模型 + 5 条指标，全程跨 5 个业务 iframe。功能都能干，但有三处

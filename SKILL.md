@@ -29,8 +29,27 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 - 典型用途：建 `window.__api` 这类页面内 helper、批量取数、备份流程的第一步。
 - **页面 F5 之后 `window` 上的变量会没，但片段文件还在**——重跑一次 snippet 就恢复，比每次把代码贴一遍省事。
-- 现成可抄：`dms-api.js`（MOM 指标管理 REST helper）、`nr-list.js` / `nr-export.js`（Node-RED 导流程）。
+- **插件自带片段**（首次用到时自动复制到 `~/.dsh/chrome/snippets/`，只补不覆盖，你改过的副本优先）：
+  - `mom-api.js` —— 同源后台取数底座：`__post2`（带 MOM 业务头的 POST）、`__probePage`（把页面装进隐藏 iframe，读 performance 拿到它**真实调了哪些接口**）、`__count2`（总数 + 最早创建时间）、`__pickListApi`。
+  - `mom-menu-stats.js` —— 按菜单编码批量取数：`__menuData(code,title,link)`，以及分批续跑的 `localStorage.__all` + cursor 模式。
+  - `dms-api.js` / `nr-list.js` / `nr-export.js` —— MOM 指标管理、Node-RED 导流程。
 - 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
+
+## 0.6 长任务：`eval` 也能 `saveTo`，还有超时抢救
+
+很多人（包括写这份文档的人）以为 `saveTo` 只有 `fetch/networkDetail/replay` 有——**`eval` 也有**，而且带 `saveTo` 会自动安静（不回显代码和结果）：
+
+```json
+{"action":"eval","code":"(async()=>({a:1,b:[1,2]}))()","saveTo":"采集结果.json"}
+```
+
+真正的长任务（几十个页面/几千行）按这三条写，别硬塞进一条命令：
+
+1. **分批**：单条命令有 ~90 秒看门狗（`timeoutMs` 写多大都会被放弃），一个页面探测约 2~3 秒，20 个一批比较稳。
+2. **中间结果先落页面**：`window.__dshChunks.push(...)`（或 `localStorage`）——命令被超时/取消后，已算出来的部分还能抢救。
+3. **超时也有兜底**：`eval` 超时会自动把 `window.__dshChunks` 读回来，按 `saveTo` 派生出 `xxx.partial.json` 落盘；回执会写抢救了多少条。用 `saveTo` + `__dshChunks` 就不用再靠"再发一次命令去问结果"。
+
+> 反面教材（2026-12-01）：统计 220 个菜单的数据量时，不知道 `eval` 有 `saveTo`，最后起了一个本地 HTTP server 让页面 POST 出来——完全没必要。
 
 ## 1. 看页面：outline → rows → read
 
@@ -39,6 +58,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 要正文：`read`；表格页加 `tables:"rows"`（一行一条记录，别让单元格铺满屏）。
 - 折叠菜单里的元素列不出来：按回执提示先点父菜单，或 `click text:"子菜单名"` 再 outline。
 - 长文本：`value`（`maxChars:0` 全文、`saveTo` 落盘）；`read` 分页按回执的 offset 接着读。
+- `wait time:N` 是「纯等 N 秒」：宿主按 N 给预算（1.24.0 修；以前 23 秒就被判 `COMMAND_TIMEOUT`），别和 `timeoutMs` 混着用。
 - **落盘的大 JSON 别直接 `read`**：`read` 每行只回 2000 字，单行几千字的接口响应根本看不完。落盘时 `.json` 会自动缩进，再按字段用脚本（python/node）解析。
 - `read` 会「下沉」：传了 `frame` 但那帧正文太少（<300 字）时，它会改读它下面正文最长的子 iframe，回执会写「自动下沉到 iframe…」。**看到这句就别把这段正文当成你指定的那帧**，要读本帧自身就传 `selector` 收窄。
 
@@ -149,6 +169,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 - `quiet:true` 只回失败与汇总；`repeat` 用 `{{item}}`/`{{index}}`。
 - 写操作失败别连着重放：先 read/isChecked 看状态。
+- **收尾关标签**：批量探测常开一堆临时标签，`{"action":"close","closeOthers":true}` 一次关掉除当前活动标签外的全部；指定几个用 `{"action":"close","tabIds":[1,2]}`（1.24.0）。
 
 ## 8. 错误码 → 下一步（高频）
 
@@ -158,7 +179,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | `MULTI_MATCH` | 写全条件、`exact:true`、`rowMatch:"equals"` 或 `index`；候选前缀是帧标签 `〔iframe〕`，跨帧同名就给 `click`/`query` 传 `frame:<id>`（1.23.0）；若是 `networkDetail` 的探针 id，改成 `#f101:p34` 或加 `frame` |
 | `ELEMENT_DISABLED` | 先满足前置条件，或 `vue` + `call`；确要硬点 `force:true` |
 | `CLICK_NOT_APPLIED` | 有状态元素改 `check`；加 `expect` 验证 |
-| `PAGE_BUSY` | 等 1~2 秒原样重试（唯一该马上重试的码） |
+| `PAGE_BUSY` | 注入没抢到主线程。**扩展已自动等 400ms 重试过一次**（1.24.0），仍报就等 1~2 秒再说。注意：**报这个错不代表没执行**——上一次投递可能已经在页面里跑起来了（尤其是会写 localStorage/接口的 eval）；先查结果，别原样连着重发 |
 | `PAGE_SCRIPT_TIMEOUT` | 先看状态，别重放写操作；等看门狗收场再 reload |
 | `COMMAND_TIMEOUT` / `COMMAND_WATCHDOG` | 写操作可能已生效，先 read 确认 |
 | `EXT_OFFLINE` | 多为 MV3 SW 被回收：点扩展「重连」或刷新任一标签 |
@@ -183,7 +204,9 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 1.21.0 的改动：`probe.js`（4xx/5xx 自动记前 2000 字响应体、version=5）+ `cdp.js`（`ms`/`endedAt`：区分网关 15s 超时和立即 404）+ `executor.js`（探针行跨帧唯一 id `f101:p34`、同名 id 落多帧时报 `MULTI_MATCH` 不再猜）+ `page.js`（版本号）+ `lib`（回执行尾显示 ms、折叠显示首尾时刻、`sourceSearch` 认 `frame` 且业务脚本优先扫、frames 保留完整 path、相对 `saveTo` 打印基准目录）+ 文档（Node-RED 取证、裸 socket 探测）→ 扩展重载 + 页面 F5 + 重启 DSH。
 - 1.22.0 的改动：`cdp.js`/`probe.js`/`executor.js`（请求体/URL 截断标记、replay 截断守卫、`url` 覆盖）+ `page.js`（fetch 不再无条件回传完整 JSON，超 300KB 标 `jsonOmitted`）+ `background.js`（`/ack` 投递确认）+ `lib`（桥超时清队列、重投只限未投递且最多 3 次；fetch/networkDetail/replay 落盘统一错误页/截断另存 + 原子写）+ 文档（高危动作、历史文档标注、安装/端口说明）→ 扩展重载 + 页面 F5 + 重启 DSH。
 - 1.23.0 的改动：`page.js`（pick 不再对字符串按下标取 + `pickMissed`；selector/text/rowText 的 `MULTI_MATCH` 候选带帧标签）+ `lib/actions.js`（`frames` 标 `▶可见` 并点名唯一可见帧；eval 渲染 pick 未命中）+ `lib/extra.js`（vue pick 同修）+ 文档（snippets、标签页切换、多帧同名、配置类走 REST、交付用图）→ 扩展重载 + 页面 F5 + 重启 DSH。
-- 判据：`diag` 里 `cs.pageVersion` 应为 `1.23.0`；`status` 里扩展版本 `1.23.0`。
+- 1.24.0 的改动（一次真实任务带出来的四件事：统计 220 个菜单的数据量）：
+  `lib/actions.js`（`wait time:N` 不再被 23 秒默认超时截断；`close` 支持 `closeOthers`/`tabIds` 批量；片段首次使用时从包内 seed 到用户目录）+ `lib/extra.js`（`fetch`/`replay` 请求头含非 ISO-8859-1 字符时自动 `encodeURIComponent` 并点名）+ `executor.js`（注入没抢到主线程先自动重试一次，PAGE_BUSY 不再等于「没执行」）+ 新增 `snippets/mom-api.js`、`snippets/mom-menu-stats.js` + 文档（`eval` 也支持 `saveTo`、`__dshChunks` 超时抢救、主列表接口怎么挑）→ 扩展重载 + 页面 F5 + 重启 DSH。
+- 判据：`diag` 里 `cs.pageVersion` 应为 `1.24.0`；`status` 里扩展版本 `1.24.0`。
 
 ## 10. 安全
 
@@ -207,7 +230,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 | 文件 | 内容 |
 |---|---|
-| `references/mom-backend.md` | MOM/ESB 登录态、必带业务头、POST-only、分页查询、通用表查询、常见 401/415 |
+| `references/mom-backend.md` | MOM/ESB 登录态、必带业务头、POST-only、分页查询、通用表查询、**从一个页面的 XHR 里挑出主列表接口**、常见 401/415 |
 | `references/mom-workflow.md` | MOM 审批流（wf）取证：模板/任务/审批详情接口、状态码语义、「多人审批」为什么没生效 |
 | `references/vue-call.md` | 组件定位、exposed 方法、弹窗调用、受控输入、卡死自救 |
 | `references/screenshot-save.md` | 截图参数矩阵、saveTo 支持范围、像素/缩放、残影处理 |

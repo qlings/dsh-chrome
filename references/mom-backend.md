@@ -73,6 +73,54 @@
 低代码页面的地址形如 `/lowcode/display/pc/<page>.html?ModuleCode=<code>`；页面真正读的是 html 里写死的 `model_code`（例如
 `shengchanzhiling.html` → `mes_prod_adjust_applyXX`），**不是 URL 里的 ModuleCode**。
 
+## 5.1 从一个页面的 XHR 里挑出「主列表接口」
+
+统计「每个菜单有多少条数据」这类任务，核心是**每个页面各有一个列表接口**（`/pageQuery`、`/query`、`/querypower`、`/all_child_query_right`…），
+而且路径不通用（`/api/v1/bsm/orderPlan/pageQuery`、`/api/v1/eam/eam_equipment/query`…）。可靠做法不是翻 JS，是**让页面自己跑一遍**：
+
+```js
+// 把页面装进隐藏 iframe，读它的 performance 资源——比静态翻 JS 稳，主表/子表两次列表请求也都拿得到
+const ifr = document.createElement('iframe'); ifr.style.cssText='position:fixed;left:-4000px;top:0;width:1500px;height:1000px;'
+document.body.appendChild(ifr)
+await new Promise(res => { ifr.onload = res; ifr.src = '/bsm/html/product-manage/order-plan.html?ModuleCode=BSM_orderPlan' })
+await new Promise(r => setTimeout(r, 1800))
+[...ifr.contentWindow.performance.getEntriesByType('resource')]
+  .filter(e => /xmlhttprequest|fetch/.test(e.initiatorType)).map(e => e.name.replace(location.origin,''))
+// → ['/api/v1/sm/person/querypageconfig', '/api/v1/bd/v_bd_dict/querybytype_code?...', '/api/v1/bsm/orderPlan/pageQuery']
+ifr.remove()
+```
+
+拿到清单后**别取第一个成功的**——页面一上来先打字典和树，它们同样 `code:0`：
+
+| 排除（基础接口，不是业务列表） | 理由 |
+|---|---|
+| `bd/v_bd_dict`、`bd/bd_dictdtl`、`querybytype_code` | 字典 |
+| `bd/v_bd_factory_tree`、`sm/department/querydata`、`v_bd_tag` | 组织/工厂树 |
+| `sm/person/querypageconfig`、`sm/sm_postmanagement/query` | 页面配置、岗位下拉 |
+| `weather`、`menutree`、`i18n` | 壳页噪声 |
+
+挑法（按优先级）：
+
+1. URL 里含**模块编码**（`ModuleCode` 去掉前缀小写化后做子串匹配）：`BSM_orderPlan` → `orderPlan` 命中 `/bsm/orderPlan/pageQuery`。
+2. 没有命中就取**最后一个**列表类接口（字典先加载、业务列表通常在最后）：`EAM_RepairOrder` → `eam_wo_repair/user_allquery`。
+3. 都不像就相信 `mainTable.js` / `api/index.js` 里的 `list` 键。
+
+**真实翻车案例（2026-12-01，代价是整轮返工）**：
+
+| 菜单 | 选错的接口 | 错值 | 正确接口 | 真值 |
+|---|---|---|---|---|
+| 维修工单 | `bd/v_bd_dict/query` | 2503 | `eam/eam_wo_repair/user_allquery` | 5220 |
+| 设备台账 | `eam/eam_equipmenttype/query` | 640 | `eam/eam_equipment/query` | 6694 |
+| 报警日志 | `alarm/alarm_alarmprecautionsdtl/Query` | 9 | `alarm/v_alarm_data/querypower` | 1175 |
+| 检验报告 | `lim/lim_grade/query` | 3 | `lim/inspreport/report_query_byDept` | 7016 |
+
+现成实现：`snippets/mom-api.js`（`__probePage` + `__pickListApi` + `__count2`）、`snippets/mom-menu-stats.js`（按菜单批量、分批续跑）。
+
+两个附带经验：
+
+- **`orderSort` 基本不生效**：传 `[{"name":"createTime","sort":"asc"}]`（字符串或数组）都试过，返回顺序不变。要「首条数据时间」就翻到**最后一页**取 `min(createTime)`，2 次请求搞定。
+- **默认视图 ≠ 全表**：不少页面默认带状态/部门筛选（订单计划默认「已创建」= 0 条，不带条件是 43 条）。统计全量就传 `conditions:"[]"`，并说明口径。
+
 ## 6. 常见错误对照
 
 | 现象 | 原因 | 处理 |
