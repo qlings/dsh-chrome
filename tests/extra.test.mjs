@@ -322,4 +322,52 @@ console.log('13) replay · 截断说明不再一律说「超过 2MB」')
   ok(/超过 2MB/.test(huge.message), '真超过 2MB 才说 2MB', huge.message)
 }
 
+/* ------------------------------ 14. 探针 id 跨帧（1.25.0） ------------------------------ */
+console.log('14) 探针 id：顶层标 f0，同号在别帧要提示')
+{
+  const top = await act(bridgeOf({
+    networkDetail: () => ({
+      ok: true, tab, source: 'probe', requestId: 'p4', rid: 'f0:p4', frameId: 0, frameUrl: '',
+      method: 'POST', url: 'http://h/api/v1/sm/menutree/menu_role_tree', status: 200,
+      requestHeaders: {}, responseHeaders: {}, postData: '{}', body: '', bodyLength: 0,
+    }),
+  }), 'networkDetail', { requestId: 'f0:p4' })
+  ok(/帧：f0（顶层）/.test(top.message), '顶层帧显式写 f0（不是空白）', top.message.split('\n').find((l) => l.includes('帧：')))
+  ok(/探针 id f0:p4/.test(top.message), '回执写明这条的探针 id')
+
+  const mixed = await act(bridgeOf({
+    networkDetail: () => ({
+      ok: true, tab, source: 'probe', requestId: 'p4', rid: 'f4:p4', frameId: 4, frameUrl: 'http://h/portal/html/home.html',
+      method: 'GET', url: 'http://h/api/v1/bi/weather', status: 200,
+      requestHeaders: {}, responseHeaders: {}, postData: '', body: '', bodyLength: 0,
+      sameIdElsewhere: ['f0:p4 POST 200 http://h/api/v1/sm/menutree/menu_role_tree'],
+    }),
+  }), 'networkDetail', { requestId: 'f4:p4' })
+  ok(/同一个探针号在别的帧也有/.test(mixed.message), '同号跨帧给警告')
+  ok(/f0:p4 POST 200/.test(mixed.message), '把别帧那条摆出来', mixed.message)
+  ok(/f<帧号>:p<n>/.test(mixed.message), '告诉怎么改查')
+}
+
+/* ------------------------------ 15. vue findKey（1.25.0） ------------------------------ */
+console.log('15) vue findKey：按键名定位组件')
+{
+  const v = await act(bridgeOf({
+    eval: () => ({
+      ok: true, tab, type: 'object',
+      value: {
+        found: true, version: 3, name: 'App', uid: 3, tag: 'div', path: ['HLocaleComp', 'App'],
+        dataKeys: ['searchForm', 'defaultFilter'], methods: ['doSearch'], props: [],
+        findKey: 'searchForm', findKeyOwner: 'App', findKeyValue: '{"status":"","code":"2127742518669271042"}',
+      },
+    }),
+  }), 'vue', { findKey: 'searchForm' })
+  ok(/findKey=searchForm → 在组件「App」上/.test(v.message), 'findKey 命中并点名组件', v.message)
+  ok(/2127742518669271042/.test(v.message), '把该键的值给出来')
+
+  const miss = await act(bridgeOf({
+    eval: () => ({ ok: true, tab, type: 'object', value: { found: true, version: 3, name: 'App', dataKeys: [], methods: [], props: [], findKey: 'nope', findKeyMissed: true } }),
+  }), 'vue', { findKey: 'nope' })
+  ok(/没找到任何组件的 setupState\/\$data 里带键「nope」/.test(miss.message), '没命中时说清怎么换打法', miss.message)
+}
+
 process.exit(fails ? 1 : 0)
