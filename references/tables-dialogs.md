@@ -25,6 +25,22 @@
 - 表格行选中（`selection-change`）：必须点到 `input[type=checkbox]` 本体，`check` 默认就会找它；只点单元格不会触发 Element 的选中事件。
 - 先盘点：`isChecked` 一次拿到 total/checkedCount/每行状态。
 
+## 3.1 单选表格：单选框点不亮（Element Plus 单选列）
+
+`HSingleTable` / `h-table` 的单选列是**只读回显**：
+
+```html
+<el-radio :value="rowKeyFn(row)" :model-value="clickRow ? rowKeyFn(clickRow) : null" />
+```
+
+没有 `@update:model-value`。所以：
+
+- 点框只会让行变成 `current-row`（行高亮），框的 checked 由「行主键」决定；
+- 1.26.0 起，`check` 失败时会直接点名这种情况（`radioInTable` / `rowSelected`），并提示改点整行；
+- **正确操作**：点整行（`click` 不传 target，或 `click` 到该行的 `td`），再确认框亮了；
+- **点行也不亮**：看行的 key。`rowKeyFn(row)` 为 `null`/`undefined` 时所有行同键，永远勾不上——常见于接口没返回 `id`/`code`（只有 `metricsId`/`metricsCode` 之类）。用 `vue` 的 `findKey:"clickRow"` 看行数据字段，或 `eval` 读 `row`。
+- 这种弹窗里的表常在**另一个 Vue 应用**里（`createApp` 挂载）：`vue` 要 1.26.0+ 的 `scope:"all"` 才看得到，见 `references/vue-call.md` §1.1。
+
 ## 4. 禁用按钮
 
 1.16.0 起，点到 `disabled` / `aria-disabled="true"`（含祖先）会直接返回：

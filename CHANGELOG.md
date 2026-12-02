@@ -2,6 +2,29 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.26.0 改了什么（「关联指标单选框勾不上」的排查：一半时间花在拿不到弹窗里的组件）
+
+任务：MOM「绩效指标配置 → 新增 → 关联指标」里，弹窗表格的单选框怎么点都不勾。
+业务原因很快查清（行的 `id` 全是 null，单选框只回显 `rowKey`），但**查证过程**被工具挡了四道：
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| 弹窗是**独立 Vue 应用**（`h-dialog-select` 用 `createApp()` 挂到 body 下的空 div） | `vue` 只认「元素往上最近的实例 / `__vue_app__`」；弹窗 DOM teleport 到 body 后连容器都不是祖先，`vue selector:".el-dialog .el-table"` 直接回「没找到 Vue 组件」；`findKey` 只能搜到主应用的表，最后手写 `__vue_app__` 枚举 + vnode 遍历才拿到 `HSingleTable` 实例 | `vue` 枚举页面上**所有** `__vue_app__` 根一起搜（默认 `scope:"all"`，可传 `current`），`findKey`/`name` 也跨应用；回执写「页面有 N 个 Vue 应用…这次看的是 #i」；新增 `root`/`maxNodes`；找不到时提示「独立挂载的弹窗要用 eval 枚举 `__vue_app__`」 |
+| `vue` 回执不写帧、不写遍历规模 | 同页先后两次 `findKey:"clickRow"`，一次 miss 一次命中；回执只有标签页，分不清是查了壳页、搜漏了、还是真没有 | 回执头加 `frame=<id>`（与实际执行帧不一致时直接告警）；写「遍历了 N 个组件实例」；到上限时写「已到上限、可能没搜完」 |
+| 组件遍历硬上限 800 | 该页实测 806 个组件实例，正好触顶；再多就悄悄漏 | 上限参数化（默认 1200，最多 20000），触顶要在回执里说 |
+| 单选表格的 radio 点不亮 | `check` 失败还是那句「试试 target 指到 input」，可 target 本来就是对的 input；实际是 Element Plus 单选表格的 radio 只回显 `clickRow` | `check` 失败时识别「radio + 在表格里」：若行已 `current-row`，直接说「行选中了但框没变，是回显写法」；并提示「改点整行；点行也不亮就查行的 rowKey 字段」 |
+| `outline` 看不到单选框 | Element 把原生 input 设成 `opacity:0`，`isVisible` 一刀切判不可见——17 个 radio 一个都没列出来（回执只写「跳过 150 个」），只能转 `eval` | `opacity:0` 的 radio/checkbox，只要外层 label 可见就列出来；表格里的单选按**行文本**命名，不再是 17 个「(无名称)」 |
+| `networkLog` 查不到弹窗接口 | 弹窗早于 page.js 注入就打开并取过数，缓冲里一条都没有；回执只说「去掉 filter 再看」 | 空结果时提示「弹窗可能在注入前就打开了——关掉重开/ F5 后重新操作；也可以直接 `fetch` 打这个接口」 |
+| `sourceSearch` 默认只扫 40 个脚本 | 目标 `h-table.js` 在第 41–80 之间，第一次 0 命中，白跑一轮 | 默认 80、上限提到 200 |
+| `eval` 大结果静默截断 | 7349 字的树结果只剩 6000，没有任何提示 | 超 6000 字时补「结果共 N 字，要全量加 `saveTo`」 |
+| `saveTo` 相对路径落点 | 文件散在 `~/.dsh/chrome/out`、`profiles/desktop`、工作区三处 | SKILL 写明：纯文件名→`out/`；带目录的相对路径→宿主进程目录（profile），**不是会话工作区** |
+
+自测：`tests/extra.test.mjs` 新增第 16 组（多应用/帧号/遍历上限/找不到时的提示）；
+`tests/newactions.test.mjs` 修了假 eval 的判别（以前用 `code.includes('scan')` 兜底，vue 源码里新增 `scanned` 后会把 vue 误判成 sourceSearch）。
+
+> 升级注意：`extension/page.js`、`lib/extra.js`、`lib/actions.js`、`lib/index.js` 都有改动 →
+> **重载扩展 + 目标页 F5 + 重启 DSH**。判据：`diag` 的 `cs.pageVersion` 与 `status` 的扩展版本都是 `1.26.0`。
+
 ## 1.25.1 改了什么（发版后现场验证 findKey，抓到一个老 bug）
 
 1.25.0 的 `findKey` 在 MOM 门户上死活找不到 `searchForm`，回执给的是壳页的 `ElConfigProvider > App`。

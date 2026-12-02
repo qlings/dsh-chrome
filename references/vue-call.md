@@ -13,6 +13,25 @@
 - 不给 ref/selector 时从 `#app` 往上找最近的组件。
 - 回执给组件名、props、data 键、methods；`pick` 直接取值。
 - 找不到：先 `outline` 确认这块 DOM 真的渲染了（`v-if` 关着时组件不存在）。
+- **1.26.0 起会跨多个 Vue 应用搜**：回执写「页面有 N 个 Vue 应用 ……这次看的是 #i」。只想看元素所在的那个应用传 `scope:"current"`。
+
+## 1.1 弹窗是「独立 Vue 应用」（createApp 挂载，MOM 的 h-dialog-select 就是）
+
+`h-dialog-select` 用 `createApp(selectDialogComp).mount(placeholder)` 把弹窗挂到 body 下的空 div 里。后果：
+
+- 组件**不在** `#app` 树里；弹窗 DOM 又被 teleport 到 body，往上也没有 `__vue_app__`；
+- 1.25.x 的 `vue` 对弹窗里的 `.el-table` 直接报「没找到 Vue 组件」；
+- 2026-12-02 查「关联指标」弹窗，只能手写遍历才拿到里面的 `HSingleTable` 实例。
+
+1.26.0 的 `vue` 默认 `scope:"all"`，会枚举页面上所有 `__vue_app__` 根并一起搜；不行时手动枚举：
+
+```js
+const apps = [...document.querySelectorAll('*')].filter(e => e.__vue_app__)
+  .map(e => e.__vue_app__._instance || e._container._vnode.component)
+// apps[0]=主应用，apps[1]=弹窗应用；从 apps[1].subTree 走 walk，就能拿到弹窗里的组件
+```
+
+注意：`#app` 上只有 `_vnode`，`__vue_app__._instance` 常为 null、`__vue_app__._vnode` 不存在。
 
 ## 2. 手动拿实例（eval 兜底）
 

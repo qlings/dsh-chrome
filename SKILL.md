@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.25.1）
+# chrome —— 接管本机 Chrome（v1.26.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -52,6 +52,9 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 > 反面教材（2026-12-01）：统计 220 个菜单的数据量时，不知道 `eval` 有 `saveTo`，最后起了一个本地 HTTP server 让页面 POST 出来——完全没必要。
 
+> **`saveTo` 的路径基准（1.26.0 补）**：只写文件名（`"a.json"`）落 `~/.dsh/chrome/out/`；**带目录的相对路径按宿主进程目录解析**（DSH 的 cwd 是 profile 目录，通常 `~/.dsh/profiles/desktop`），**不是会话工作区**——要落到工作区就传绝对路径。回执末尾会写本次的基准目录。2026-12-02 排查时文件散在 `~/.dsh/chrome/out`、`profiles/desktop`、工作区三处，就是没注意这条。
+> `eval` 结果超过 6000 字时回执会截断并提示「加 saveTo 落全量」（1.26.0 起），看到就照做，别原样重发。
+
 ## 1. 看页面：outline → rows → read
 
 - 要操作：先 `outline`（一行一个可交互元素，带 ref），用 `ref` 点/填，不猜 CSS。
@@ -75,6 +78,11 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | 配置类任务（建对象/改配置） | **优先走页面自身的 REST**（`eval` 里同源 `fetch` + 登录态），保存后回 UI 列表核对；比在隐藏 iframe 里点 Element Plus 表单稳得多 |
 
 **disabled 的正确解法**：先满足前置条件（表格先选中一行、勾选一条），或 `vue` + `call` 调组件方法；不要 `el.disabled=false` 后 `click()`——Vue 不认，弹窗不会开。
+
+**单选框点不亮（Element Plus 单选表格，2026-12-02 实测）**：`h-table` / `HSingleTable` 的单选列是**只读回显**——模板只有 `:value="rowKeyFn(row)"` + `:model-value="clickRow ? rowKeyFn(clickRow) : null"`，没有 `@update:model-value`。点框只会让行变成 `current-row`，勾不勾由「行主键」决定：
+1. 先点**整行**（`click` 不传 target，或 `check` 的 `target` 指到 `tr`）；点框无效。
+2. 点行也不亮 → 看行的 key：数据里缺 `id`/`code`（`rowKeyFn(row)` 为 null）时所有行同键，永远勾不上。用 `vue` 的 `findKey:"clickRow"` 看行数据，或直接在 `eval` 里读 `row` 的字段。
+3. 这种弹窗的组件常在**另一个 Vue 应用**里（`createApp` 挂载），`vue` 要 1.26.0+ 的 `scope:"all"` 才看得到（见 §6）。
 
 ## 3. 壳页 + iframe
 
@@ -113,6 +121,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 探针只能记**前 1200 字**请求体（`postDataTruncated`），响应体默认不记；replay 遇到截断会直接拒绝（`REPLAY_INCOMPLETE`）——要完整就显式传 `body`。
 - **`replay` 也接受 `authFrom`**：探针行的 `Authorization` 已被脱敏，直接重放必 401；补 `authFrom:{"key":"m5_token","typeKey":"m5_tokenType"}` 再放。失败响应（≥400 或 HTML 错误页）不会覆盖你指定的 `.json`，会另存为 `xxx.err.html`。
 - **`replay` 默认不接受截断原文**（1.22.0）：CDP 只存请求体前 2000 字、URL 前 500 字，命中截断直接报 `REPLAY_INCOMPLETE`，不会把半截报文发出去；要真重放就显式传完整 `body` / `url`，只想看会发什么用 `dryRun:true`。
+- **查不到弹窗/抽屉里的接口**：弹窗可能在 page.js 注入之前就打开并取过数了，那一刻的请求根本不会被记录（1.26.0 起空结果会提示）。关掉弹窗重开、或 F5 后重新操作一次再抓；也可以直接用 `fetch` 打这个接口。
 - 401 先看页面自己的请求头：很多后台只收 POST，GET 会被网关直接 401。
 - **4xx + `text/html` 不等于接口不存在**：内网网关超时（常见 15s）也会返回 404 HTML「Sorry, Page Not Found」；先看耗时（行尾 `15012ms` 就是它）再判断。真要确认"接口通不通/报文对不对"，见 `references/mom-backend.md` 的「裸 socket 探测」——浏览器改不了 `Content-Length`/`Host`，这类问题必须用本机 pwsh 发原始 HTTP。
 - 在页面上下文发请求：`fetch`（cookie 自动带、相对地址按当前帧解析）。
@@ -142,6 +151,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 ```
 
 - 默认落 `~/.dsh/chrome/shots/`；1.16.0 起 `saveTo` 生效（与 pdf/mhtml 一致）。
+- **`saveTo` 路径基准**：纯文件名 → `~/.dsh/chrome/out/`；带目录的相对路径 → **宿主进程目录（profile，通常 `~/.dsh/profiles/desktop`）**，不是会话工作区；要落工作区传绝对路径。回执会写本次的基准目录。
 - `clip` 是 CSS 像素，文件名里的 `宽x高` 是设备像素（DPR=2 时 1920×900 → 3840×1800）。
 - 偶发「四宫格/残影」：重拍一次；批量截图前先 `wait time:0.3` 或等元素稳定。
 - 元素截图会先滚进视口再按文档坐标裁；`fullPage` 超时会退回视口截图（回执会写）。
@@ -161,7 +171,8 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - **按状态键找组件用 `findKey`（1.25.0）**：`{"action":"vue","findKey":"searchForm"}` 会在整棵组件树里找 setupState/$data 带这个键的组件，回它的名字、路径和当前值（服务端渲染式页面里，`searchForm`、`defaultFilter` 只挂在 App 组件上，按 DOM 定位拿不到）。比手写 `_vnode.component` → `subTree` 遍历稳，省一轮试错。
 - **门户里必须传 `frame`（1.25.1 起 `vue` 才认）**：业务页在 iframe 里，不传 frame 就只在**顶层壳页**上找组件——回执会是壳页的 `ElConfigProvider > App`、`pick` 只能 pick 到 `elementLocale`，`findKey` 永远 miss。先 `frames` 拿 frameId，再 `{"action":"vue","frame":10,"findKey":"searchForm"}`。
 - 弹窗打不开（无 DOM 入口、按钮 disabled）时，用 `call` 调 `openDialog` 一类方法最稳。
-- `app._instance` 常为 null：根实例用 `document.querySelector('#app')._vnode.component`。
+- **页面可能有多个 Vue 应用（1.26.0）**：MOM 的 `h-dialog-select` 用 `createApp()` 把弹窗挂到 body 下的空 div 里——组件不在 `#app` 树中，弹窗节点往上也没有 `__vue_app__`，以前 `vue` 对弹窗里的表直接报「没找到 Vue 组件」。现在默认 `scope:"all"`：枚举页面上所有 `__vue_app__` 根一起搜（`findKey`/`name` 也是），回执写「页面有 N 个 Vue 应用…这次看的是 #i」。只想看元素所在的那个应用传 `scope:"current"`；组件特别多、回执写「已到上限」时加 `maxNodes`（默认 1200）。
+- `app._instance` 常为 null：根实例用 `document.querySelector('#app')._vnode.component`（注意是 `#app` 容器的 `_vnode`，不是 `__vue_app__._vnode`——后者不存在）；独立挂载的弹窗应用，挂载点 div 上才有 `__vue_app__`。
 - 无保护的 vnode 递归会把页面卡死；必须带 `seen` + `maxDepth`。
 
 ## 7. 批量：flow
@@ -215,7 +226,9 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 1.25.0 的改动（一次「报表跳转要带筛选」的排查带出来的三件事）：
   `executor.js`（探针 id **顶层也带 `f0:`** 前缀；`networkDetail` 带回「同号探针在别的帧」候选）+ `lib/extra.js`（`vue` 新增 `findKey`，可按 setupState/$data 键名定位组件并回值；`dataOf` 合并 setupState，setup 组件的 data 键/pick 不再为空；networkDetail 回执写明「帧 + 探针 id」）+ `lib/index.js`（`findKey` 进 schema）+ 新增 `snippets/mom-page-probe.js` + 文档（`references/mom-backend.md` 增「页面支不支持 URL 参数」与「部署源码定位」两节）→ 扩展重载 + 页面 F5 + 重启 DSH。
 - 1.25.1 的改动（发版后现场验证 findKey 抓到的老 bug）：`lib/extra.js` 的 `vue` 补 `frame: params.frame`——以前 `vue` 从不把 frame 传下去（`sourceSearch` 传了、`vue` 漏了），门户里等于永远在看壳页；找不到组件 / `findKey` 未命中时也会提示「业务页在 iframe，先 frames」。→ **重启 DSH**；版本号抬了，顺手重载扩展 + 页面 F5。
-- 判据：`diag` 里 `cs.pageVersion` 应为 `1.25.1`；`status` 里扩展版本 `1.25.1`。
+- 1.26.0 的改动（一次「关联指标单选框勾不上」的排查带出来的九件事）：
+  `lib/extra.js`（**`vue` 支持多 Vue 应用**：枚举所有 `__vue_app__` 根、`scope:"all"/"current"`、`root`、`maxNodes`、回执写「几个应用/看的是哪个/遍历了多少」；`findKey`/`name` 跨应用搜；`networkLog` 空结果提示「弹窗早于探针打开，重开复现」；`sourceSearch` 默认扫 80 个脚本、上限 200）+ `lib/actions.js`（`eval` 结果超 6000 字时提示加 `saveTo`）+ `lib/index.js`（schema 加 `scope`/`root`/`maxNodes`）+ `page.js`（`check` 失败时识别「单选表格：框只回显、行选中才生效」并提示查 rowKey；`outline` 不再因 `opacity:0` 跳过 Element 的 radio/checkbox，表格里的单选按行文本命名）+ 文档（SKILL 的 saveTo 路径基准、单选表格、多应用；`references/vue-call.md`、`references/tables-dialogs.md`）→ 扩展重载 + 页面 F5 + 重启 DSH。
+- 判据：`diag` 里 `cs.pageVersion` 应为 `1.26.0`；`status` 里扩展版本 `1.26.0`。
 
 ## 10. 安全
 
