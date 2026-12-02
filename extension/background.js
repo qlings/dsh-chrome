@@ -10,6 +10,7 @@
 
 import { runCommand } from './executor.js'
 import { initTabEvents } from './tabevents.js'
+import * as cdp from './cdp.js'
 
 const DEFAULT_PORT = 18765
 const PROBE_PORTS = [18765, 18766, 18767, 18768, 18769]
@@ -84,6 +85,48 @@ async function pushLocalLog(entry) {
 const seen = new Map()   // cmdId -> { ts, payload }：桥没收到回音会重发，这里去重
 const SEEN_TTL = 60000
 
+/**
+ * 命令看门狗的预算（1.28.0 按动作分级）。
+ *
+ * 1.11.1 就有看门狗，但默认 90 秒：页面里同步死循环时，一条 eval 会把**串行的轮询循环**
+ * 按死一分半——桥侧显示扩展掉线，之后 status / logs / networkLog 全部排队超时。
+ * 2026-12-02 排查「点编辑后页面卡死」时，10 分钟里这样掉了 10 次，只能人工杀扩展进程。
+ *
+ * 现在的原则：页面类动作 20 秒就放弃（反正注入本身也有 15 秒上限），长动作按自己的
+ * 预算来，卡住立刻回错、让轮询复活。
+ */
+const WATCHDOG_DEFAULT_MS = 20000
+const WATCHDOG_MAX_MS = 90000
+const WATCHDOG_BUDGET_MS = {
+  // CDP 导出/截图这类本来就慢
+  pdf: 60000, mhtml: 45000, screenshot: 30000, download: 30000, downloads: 20000,
+  // 整页导航
+  navigate: 30000, open: 25000, reload: 25000, back: 20000, forward: 20000,
+  // 批量流程一步可能就十几秒
+  flow: 120000, login: 45000,
+  // 取证类：只读 CDP 缓冲 + 探针，页面卡住时应该几秒内降级返回
+  networkLog: 18000, networkDetail: 18000, logs: 15000, tabEvents: 15000, replay: 30000,
+}
+
+function watchdogBudgetMs(cmd) {
+  const action = String((cmd && cmd.action) || '')
+  const p = (cmd && cmd.params) || {}
+  const asked = Number(p.timeoutMs)
+  // wait 是「纯等」：预算必须覆盖它自己要求的时间，否则 25 秒的等待会被看门狗砍掉
+  if (action === 'wait') {
+    const seconds = Number(p.time)
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(45000, Math.max(10000, seconds * 1000 + 8000))
+    }
+    if (Number.isFinite(asked) && asked > 0) return Math.min(60000, asked + 8000)
+    return WATCHDOG_DEFAULT_MS
+  }
+  const base = WATCHDOG_BUDGET_MS[action] || WATCHDOG_DEFAULT_MS
+  // 调用方自己给了预算（eval/flow/上传…）就按它的来，但别超过总上限
+  const merged = Number.isFinite(asked) && asked > 0 ? Math.max(base, asked + 8000) : base
+  return Math.min(WATCHDOG_MAX_MS, Math.max(8000, merged))
+}
+
 async function postResult(base, cmdId, payload) {
   await fetchJson(`${base}/result`, {
     method: 'POST',
@@ -133,21 +176,29 @@ async function handleCommand(base, cmd) {
   // 真正的逃生口是 `chrome.tabs.reload`（浏览器层导航，不依赖渲染进程）——因此看门狗
   // 一到点就立刻放弃等待、让轮询复活，让模型/用户能接着发 reload。
   let watchdogTimer = null
-  // 预算：默认 90 秒；命令自己带了 timeoutMs 的（eval 之类），按「它 + 20 秒」算，
-  // 下限 25 秒、上限仍是 90 秒——页面卡死时能早点收场，不用干等一分半。
-  const askedMs = Number(cmd && cmd.params && cmd.params.timeoutMs)
-  const watchdogMs = Number.isFinite(askedMs) && askedMs > 0
-    ? Math.min(90000, Math.max(25000, askedMs + 20000))
-    : 90000
+  // 预算按动作分级（见 watchdogBudgetMs）：页面类 20 秒，长动作按自己的预算。
+  const watchdogMs = watchdogBudgetMs(cmd)
   const watchdog = new Promise((resolve) => {
     watchdogTimer = setTimeout(() => {
+      const stuckTabId = Number(cmd && cmd.params && cmd.params.tabId) || null
+      if (stuckTabId) {
+        // 卡住的命令多半在等渲染线程回话（注入 / CDP）。会话留着只会让下一条命令继续
+        // 排在它后面（1.28.0），所以顺手摘掉：detach 是浏览器层操作，渲染进程卡死也能完成。
+        Promise.race([
+          cdp.detach(stuckTabId).catch(() => {}),
+          new Promise((r) => setTimeout(r, 2000)),
+        ]).catch(() => {})
+      }
       resolve({
         ok: false,
         errorCode: 'COMMAND_WATCHDOG',
         error: '这条命令超过 ' + Math.round(watchdogMs / 1000) + ' 秒没有结束（页面或 CDP 协议卡住）。扩展已放弃等待并回去轮询。'
-          + '页面若真死循环（同步 while / 裸递归），abort 的硬停也进不去——用 action=reload 刷新该标签（浏览器层导航，会杀掉渲染进程，现场丢失），'
-          + '或者告诉用户手动 F5。写操作**可能已经生效**，恢复后先 read / screenshot 看当前状态，别直接重放。',
+          + '页面若真死循环（同步 while / 裸递归），注入和 CDP 都进不去——用 action=reload 刷新该标签（浏览器层导航，会杀掉渲染进程，现场丢失），'
+          + '或者 action=close 直接关掉它；扩展本身假死（status 显示「扩展未连接」）就用 action=rescue。'
+          + '写操作**可能已经生效**，恢复后先 read / screenshot 看当前状态，别直接重放。',
         ms: Date.now() - started,
+        watchdogMs,
+        detached: Boolean(stuckTabId && stuckTabId > 0),
       })
     }, watchdogMs)
   })
