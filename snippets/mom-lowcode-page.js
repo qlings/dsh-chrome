@@ -1,0 +1,161 @@
+/**
+ * mom-lowcode-page —— MOM v5 低代码页面构建/预览助手（随 dsh-chrome 分发）
+ *
+ * 用法：
+ *   {"action":"eval","snippet":"mom-lowcode-page"}
+ *   之后在同一次页面会话里用 window.__lc.* 构造并保存页面（只到“可预览”，不发布）。
+ *
+ * 设计边界（与 skill mom-lowcode-page-preview 一致）：
+ *   - 只写 lowcode_page / content_json；
+ *   - 不调 createfilepage（发布）、不写 sm_systemresourcedtl / sm_rolesyspower。
+ *
+ * 说明：页面 F5 后 window.__lc 会丢，重跑一次 snippet 即可恢复。
+ */
+(() => {
+  const T = () => localStorage.getItem('m5_token') || ''
+  const TY = () => localStorage.getItem('m5_tokenType') || 'Bearer'
+  const H = () => ({
+    authorization: TY() + ' ' + T(),
+    'content-type': 'application/json',
+    language: 'zh-CN',
+    modulecode: '',
+    platform: 'pc',
+  })
+  const post = async (url, body) => {
+    const r = await fetch(url, { method: 'POST', headers: H(), body: JSON.stringify(body) })
+    const text = await r.text()
+    try { return JSON.parse(text) } catch { return { code: r.status, msg: text.slice(0, 300) } }
+  }
+  /** 只读 SQL（BI 取数） */
+  const q = async (sql) => post('/api/v1/bi/querydata', { query: String(sql), paramter: '' })
+
+  const pageByCode = async (code) => {
+    const r = await post('/api/v1/lowcode/lowcode_page/query', {
+      conditions: JSON.stringify([{ name: 'page_code', value: code, compare: 0, character: 0, child: [] }]),
+      pageIndex: 1, pageSize: 1,
+    })
+    return (r && r.data && r.data.datas && r.data.datas[0]) || null
+  }
+  /** 设计器预览地址（type=view，不发布） */
+  const previewUrl = (p) =>
+    location.origin + '/lowcode/designer/pc/index.html?page_code=' + encodeURIComponent(p.page_code) +
+    '&page_version=' + encodeURIComponent(p.page_version || 1) +
+    '&id=' + encodeURIComponent(p.id) +
+    '&type=view&page_type=' + encodeURIComponent(p.page_type || 1)
+
+  const col = (label, prop, width, extra) => Object.assign({
+    label, prop, displayMode: 'text', isButton: false, hasAction: false,
+    actionType: '', actionConfig: '', buttonColorConditions: [],
+    enableTextReplace: false, replaceText: '', width: width || '140',
+    showAttachmentIcon: false, showThumbnail: false, iconUrl: '', thumbnailUrl: '',
+  }, extra || {})
+  /** 超时标红列：prop 指向 0/1 的 *_over，显示 {*_hours}，>0 变红 */
+  const hourCol = (label, overProp, hourProp, width) => col(label, overProp, width || '88', {
+    enableTextReplace: true,
+    replaceText: '{' + hourProp + '}',
+    buttonColorConditions: [{ operator: '>', value: '0', shaderColor: '#F56C6C' }],
+  })
+
+  const table = (o) => {
+    const opts = o || {}
+    const search = (opts.search || []).map(([label, field]) => ({ label, field, type: 'string', customOptions: [] }))
+    return {
+      type: 'MomTableExtended', field: opts.field || ('F_tbl_' + Date.now()), name: 'ref_' + (opts.field || 'tbl'),
+      style: { width: '100%', height: (opts.height || 620) + 'px' },
+      value: { tableData: [], columns: [] },
+      props: {
+        dynamicConfig: { columns: opts.columns || [], searchFields: search, properties: {}, modelCodeDelData: null, language: {} },
+        initialFetch: true, border: true, stripe: false, size: 'default',
+        showSelection: true, selectionType: true, showIndex: true,
+        headerAlign: 'center', contentAlign: 'left',
+        enableMerge: false, mergeRules: [], showPagination: true,
+        pageSize: opts.pageSize || 50, pageSizes: '50,100,200',
+        paginationSize: 'default', paginationBackground: true,
+        showButtons: opts.buttons !== false, showSearch: true, showDownload: false, showSetting: false,
+        searchFields: search, tableButtonConfig: opts.buttons || [], dataTransferConfig: [], height: opts.height || 620,
+      },
+      effect: {
+        fetch: {
+          to: 'props.options', resParseType: 'option', errorHandleType: 'option',
+          labelField: 'label', valueField: 'value', disabledField: 'disabled',
+          modelCode: opts.model, componentType: 'table',
+          action: '/api/v1/lowcode/lowcode_model/querydata', method: 'POST', dataType: 'json',
+          headers: {}, query: {}, data: { model_code: opts.model },
+          dataPath: 'data.datas',
+          parse: 'function(res){ var d=(res&&res.data&&res.data.datas)?res.data.datas:res; return Array.isArray(d)?d:[]; }',
+        },
+      },
+      display: true, hidden: false,
+    }
+  }
+
+  const tabs = (items, props) => ({
+    type: 'elTabs', field: 'F_tabs_' + Date.now(), props: Object.assign({ type: 'border-card' }, props || {}),
+    children: (items || []).map((it) => ({ type: 'elTabPane', props: { label: it.label }, children: it.children || [] })),
+  })
+
+  const input = (field, title, extra) => Object.assign({
+    type: 'input', field, title, value: '', props: { disabled: true }, display: true, hidden: false,
+  }, extra || {})
+  const row = (children, span) => ({
+    type: 'fcRow', children: (children || []).map((c) => ({ type: 'col', props: { span: span || 12 }, children: [c] })),
+  })
+  const dialog = (o) => {
+    const opts = o || {}
+    return {
+      type: 'fcDialog', field: opts.field, name: 'ref_' + opts.field, title: opts.title || '详情', value: false, display: false,
+      props: {
+        title: opts.title || '详情', formType: opts.formType || 'detail',
+        modelCode: opts.modelCode || '', formApi: opts.formApi || '',
+        width: opts.width || '62%', fullscreen: false, disabled: false, modal: true, showFooter: true,
+        autoCloseAfterSubmit: opts.autoClose !== false, closeOnClickModal: true, closeOnPressEscape: true,
+        showClose: true, center: false, draggable: false, destroyOnClose: false,
+        cancelText: '取消', confirmText: opts.confirmText || '确定',
+        rule: opts.rule || [],
+      },
+    }
+  }
+  /** 工具栏按钮：刷新 + 打开弹层（选中一行后可用） */
+  const buttons = (dialogField, label) => [
+    { id: 'btnRefresh_M', text: '刷新', buttonType: 'refresh', disableCondition: 'always', dataConditionConfig: [] },
+    {
+      id: 'btnView_M', text: label || '查看明细', buttonType: 'other', event: 'view',
+      eventConfig: {
+        events: [{ id: 'h1', enabled: true, eventType: 'click', trigger: 'always', actions: [{ type: 'openDialogWithData', target: dialogField, dataSource: 'selectedRows', dataMapping: '{}' }] }],
+        handlers: { click: [{ id: 'h1', trigger: 'always', actions: [{ type: 'openDialogWithData', target: dialogField, dataSource: 'selectedRows' }] }] },
+      },
+      disableCondition: 'single', dataConditionConfig: [],
+    },
+  ]
+
+  /** 只保存页面（草稿），返回 { id, preview }；不发布 */
+  const savePage = async (o) => {
+    const opts = o || {}
+    const content = {
+      option: JSON.stringify(opts.option || { form: { inline: false, labelWidth: '110px' }, resetBtn: { show: false }, submitBtn: { show: false } }),
+      rule: JSON.stringify(opts.rule || []),
+      formData: JSON.stringify({}),
+    }
+    let page = await pageByCode(opts.code)
+    if (!page) {
+      const a = await post('/api/v1/lowcode/lowcode_page/add', {
+        page_code: opts.code, page_name: opts.name || opts.code, page_type: '1',
+        module_code: opts.module || '', page_status: '0', page_version: 1, remark: opts.remark || '',
+      })
+      if (!a || a.code !== 0) return { ok: false, step: 'add', resp: a }
+      page = await pageByCode(opts.code)
+      if (!page) return { ok: false, step: 'reload', resp: a }
+    }
+    const rowObj = Object.assign({}, page, { content_json: JSON.stringify(content) })
+    const up = await post('/api/v1/lowcode/lowcode_page/updateforid', [rowObj])
+    return { ok: up && up.code === 0, id: page.id, preview: previewUrl(page), resp: up }
+  }
+
+  window.__lc = { T, TY, post, q, pageByCode, previewUrl, col, hourCol, table, tabs, input, row, dialog, buttons, savePage }
+  return {
+    ok: true,
+    helper: 'window.__lc',
+    methods: ['post', 'q', 'pageByCode', 'previewUrl', 'col', 'hourCol', 'table', 'tabs', 'input', 'row', 'dialog', 'buttons', 'savePage'],
+    note: '只保存 content_json 用于设计器预览；不发布、不写菜单/权限。用法：const p=await __lc.savePage({code,name,module,rule}); location.href=p.preview',
+  }
+})()

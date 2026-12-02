@@ -16,7 +16,7 @@
 
   // 页面世界拿不到 chrome.runtime，版本只能手写；升级时与 manifest.json 的 version 同步。
   // 每次发布都跟着升：否则 diag 会一直提示「页面脚本是旧版，按 F5」。
-  const PAGE_VERSION = '1.28.0'
+  const PAGE_VERSION = '1.29.0'
 
   /* ------------------------------ 帧作用域 ------------------------------
    * 同源 iframe 在门户类页面里是常态（壳页 + 业务 iframe）：以前 read/click/
@@ -517,6 +517,15 @@
     } else if (verified === true) {
       out.verified = true
     }
+    // 1.29.0：单选表格里点行内文字往往只让行变 current-row，单选框并不亮。
+    // 实测更可靠的是点行首的 radio input（2026-12-02 MOM 低代码表格）。
+    try {
+      const rowEl = el.closest && el.closest('.el-table__row')
+      if (rowEl && !rowEl.classList.contains('current-row')) {
+        const radio = rowEl.querySelector('input[type="radio"], .el-radio')
+        if (radio) out.hint = '这行看起来是单选表格：点行内文字/单元格通常不会勾选。改点行首的单选框（input[type=radio] / .el-radio），或 click 整行 tr；仍不亮就看 rowKey——数据缺 id/code 时所有行同键，永远勾不上。'
+      }
+    } catch { /* DOM 结构判断失败就不加提示 */ }
     return out
 
     /* --- 自包含工具 --- */
