@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.28.0）
+# chrome —— 接管本机 Chrome（v1.29.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -36,6 +36,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   - `mom-api.js` —— 同源后台取数底座：`__post2`（带 MOM 业务头的 POST）、`__probePage`（把页面装进隐藏 iframe，读 performance 拿到它**真实调了哪些接口**）、`__count2`（总数 + 最早创建时间）、`__pickListApi`。
   - `mom-menu-stats.js` —— 按菜单编码批量取数：`__menuData(code,title,link)`，以及分批续跑的 `localStorage.__all` + cursor 模式。
   - `mom-page-probe.js` —— 业务页体检：URL 参数 / `window.PAGECODE` / 实际调过的 `/api/v1/…` / 根组件 / **page.js 读不读 URL 参数**（`GetQueryString` 命中）。查「能不能靠地址带筛选」先跑它，省三次 fetch（1.25.0）。
+  - `mom-lowcode-page.js` —— MOM v5 低代码页面助手（1.29.0）：`__lc.savePage({code,name,module,rule})` 只保存草稿并返回**设计器预览地址**（不发布）；`__lc.table/tabs/dialog/hourCol/col/row/input/buttons` 生成表格/页签/弹层/红色超时列；`__lc.q(sql)` 只读取数。配合 skill `mom-lowcode-page-preview` 用。
   - `dms-api.js` / `nr-list.js` / `nr-export.js` —— MOM 指标管理、Node-RED 导流程。
 - 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
 
@@ -326,3 +327,41 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | `references/screenshot-save.md` | 截图参数矩阵、saveTo 支持范围、像素/缩放、残影处理 |
 | `references/tables-dialogs.md` | 表格 rows/tables、行内按钮、Teleport 浮层、disabled 排查 |
 | `references/full-1.15.0.md` | 完整旧版说明书（含 netBlock、tabEvents、sourceSearch、CDP 细节） |
+
+## 12. MOM 低代码页面（做到可预览）与 BI SQL 雷区
+
+完整流程见 skill `mom-lowcode-page-preview`；这里只记和 chrome 动作直接相关的要点。
+
+### 12.1 低代码页面
+
+- **只到预览**：写 `lowcode_page.content_json` → 打开设计器查看态
+  `/lowcode/designer/pc/index.html?page_code=…&page_version=1&id=…&type=view&page_type=1`。
+  不调 `createfilepage`（发布）、不写 `sm_systemresourcedtl` / `sm_rolesyspower`。
+- `content_json` 格式：`{"option":"<字符串>","rule":"<字符串>","formData":"<字符串>"}`。
+- `updateforid` 的 body **必须是数组**：`[{...page, content_json}]`。
+- 表格取数必须配 `effect.fetch` 的 `action/method/dataType/data/dataPath/modelCode/componentType:"table"`；
+  缺了表格不报错、直接空表（控制台提示“未配置fetch接口”）。
+- 视图模型查询会自动加 `delete_flag = 0`，所以视图**必须带系统列**：
+  `delete_flag/create_by/create_time/update_by/update_time/dept_code/corp_code/factory_code/update_flag`。
+- 时长标红：列 `prop` 指向 `*_over`（0/1），`replaceText:"{*_hours}"`，
+  `buttonColorConditions:[{operator:">",value:"0",shaderColor:"#F56C6C"}]`；操作符只有
+  `== != > >= < <= includes !includes`（没有 `contains`/`greaterThan`）。
+- 页签 `elTabs/elTabPane`；弹层 `fcDialog` + 工具栏 `openDialogWithData`；弹层字段 `field` 与行字段同名即回填。
+- 分类隔离靠**独立视图+独立模型**：表格的搜索会覆盖 fetch 里的固定 `conditions`。
+
+### 12.2 BI querydata 的 SQL 雷区（实测）
+
+- `<> ''`、`coalesce(x,'') <> ''` 这类空串比较会 `ERR_CONNECTION_RESET`；改 `length(col)>0` 或 `is not null`。
+- `create or replace view` 偶发被重置；先 `create view`，或把长 DDL 交给用户在数据库端执行。
+- `insert ... select` 带 `random()/clock_timestamp()/not exists` 可能重置；改 `left join ... where s.id is null`、`md5(plan_code)` 做主键。
+- 语句过长（约 6KB+）可能重置；拆成小视图/小语句。
+- `information_schema.columns` 偶发重置，查字段优先 `pg_class + pg_attribute`。
+- 被重置时**没有错误正文**；`fetch` 现在会对 `net::ERR_CONNECTION_RESET` 自动重试（GET 默认 1 次）并在回执里点明原因。
+
+### 12.3 本版新增参数
+
+- `fetch`：`bodyFromFile`（请求体读文件）、`retry`（连接重置重试次数）。
+- `eval`：`codeFromFile`（脚本读文件）。
+- `emulate`：只传 `width/height` 自动按 `device:"custom"`。
+- `screenshot`：`unit:"auto"`（缩放≠100% 自动用 css 尺寸）。
+- `click`：单选表格点行文字没选中时，回执会提示改点行首 radio input。

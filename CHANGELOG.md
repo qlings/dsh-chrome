@@ -2,6 +2,24 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.29.0 改了什么（一次「MOM 低代码页面」任务：页面能建，工具链在拖后腿）
+
+任务：在 MOM v5 低代码里搭「检化验过程管理总览 + 标准时长维护」，只到设计器可预览。
+页面本身跑通了，但过程中反复被工具链挡住：
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| 每次写 4–7KB 内联 JS 造页面 | 表格/页签/弹层的 rule JSON 全靠手写 eval，改一处要重贴整段 | 新增随包分发的 `snippets/mom-lowcode-page.js`：`__lc.savePage/table/tabs/dialog/hourCol/buttons`，只存草稿并回预览地址（不发布） |
+| BI 接口偶发 `net::ERR_CONNECTION_RESET` | 没有错误正文，只能人工重发；分不清是 SQL 错还是网关拦 | `fetch` 对连接重置自动重试（GET/HEAD/OPTIONS 默认 1 次，写请求默认 0，`retry:N` 显式开）；失败回执点明「网关/WAF、空串比较、语句过长」 |
+| 大 SQL/长脚本只能内联 | `fetch` 的 body、`eval` 的 code 都是命令参数，几 KB 起 | 新增 `bodyFromFile` / `codeFromFile`，从本机文件读 |
+| `emulate` 只传宽高直接 `BAD_ARGS` | 必须猜到还要传 `device:"custom"` | 只传 `width/height` 时自动按 `custom` |
+| 页面缩放≠100% 时截图黑边/尺寸警告 | 每次手动加 `unit:"css"` | 新增 `unit:"auto"`：缩放≠100% 自动用 css 尺寸 |
+| 单选表格点行文字不勾选 | 回执说「已点击」，实际行没选中；要点行首 radio input 才行 | `click` 检测到单选行没变 `current-row` 时，回执直接提示改点行首 radio input / 整行 tr / 查 rowKey |
+| 低代码经验只留在会话里 | 下次换个人还得重新摸 | SKILL 新增 §12「MOM 低代码页面（做到可预览）与 BI SQL 雷区」；另建 skill `mom-lowcode-page-preview` |
+
+自测：16 个测试文件全过（`node --test tests/*.test.mjs`，含 fetch 401/超时/批量、skill 解析）；改动文件 `node --check` 通过。
+扩展侧（click 提示）需在 `chrome://extensions` 重载扩展并 F5；宿主侧需重启 DSH 后生效。
+
 ## 1.28.0 改了什么（一次「生产页面点编辑就卡死」的排查：工具自己被拖垮了 10 次）
 
 任务：查「数据转储 → 编辑」为什么一点整页卡死（页面侧最后确认是前端死循环，另案）。
