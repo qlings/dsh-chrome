@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.26.0）
+# chrome —— 接管本机 Chrome（v1.28.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -49,7 +49,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 真正的长任务（几十个页面/几千行）按这三条写，别硬塞进一条命令：
 
-1. **分批**：单条命令有 ~90 秒看门狗（`timeoutMs` 写多大都会被放弃），一个页面探测约 2~3 秒，20 个一批比较稳。
+1. **分批**：单条命令有硬上限（1.28.0 起看门狗**按动作分级**：页面类默认 20 秒、带 `timeoutMs` 的按「它 + 8 秒」、总上限 90 秒——页面卡死时不再像以前那样一卡就是一分半），一个页面探测约 2~3 秒，20 个一批比较稳。
 2. **中间结果先落页面**：`window.__dshChunks.push(...)`（或 `localStorage`）——命令被超时/取消后，已算出来的部分还能抢救。
 3. **超时也有兜底**：`eval` 超时会自动把 `window.__dshChunks` 读回来，按 `saveTo` 派生出 `xxx.partial.json` 落盘；回执会写抢救了多少条。用 `saveTo` + `__dshChunks` 就不用再靠"再发一次命令去问结果"。
 
@@ -231,11 +231,11 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | `CLICK_NOT_APPLIED` | 有状态元素改 `check`；加 `expect` 验证 |
 | `PAGE_BUSY` | 注入没抢到主线程。**扩展已自动等 400ms 重试过一次**（1.24.0），仍报就等 1~2 秒再说。注意：**报这个错不代表没执行**——上一次投递可能已经在页面里跑起来了（尤其是会写 localStorage/接口的 eval）；先查结果，别原样连着重发 |
 | `PAGE_SCRIPT_TIMEOUT` | 先看状态，别重放写操作；等看门狗收场再 reload |
-| `COMMAND_TIMEOUT` / `COMMAND_WATCHDOG` | 写操作可能已生效，先 read 确认 |
+| `COMMAND_TIMEOUT` / `COMMAND_WATCHDOG` | 写操作可能已生效，先 read 确认。**连着两三条命令都超时**就别再重试了——多半是页面主线程卡死，按 §8.1 处理（`close`/`reload`）；如果是扩展本身假死（`status` 显示未连接）用 `action=rescue` |
 | `CDP_TIMEOUT`（截图） | 1.27.0 起自动退回“不跨视口”再试一次，回执写“已退回视口”；仍超时就等页面稳定/换新标签，别原样连发 |
 | `NO_CONTENT_SCRIPT`（blob/file 页） | `blob:` 不注入 content script；改在同源页 `document.open/write/close` 载入，或只用 screenshot |
 | `Failed to fetch`（blob 页内 fetch） | blob 页面的 API 请求视为跨域；别在 blob 页里取数，回同源页做 |
-| `EXT_OFFLINE` | 多为 MV3 SW 被回收：点扩展「重连」或刷新任一标签 |
+| `EXT_OFFLINE` | 多为 MV3 SW 被回收：点扩展「重连」或刷新任一标签；1.28.0 起可以直接 `{"action":"rescue"}` 自动恢复（先叫醒，不行再硬救） |
 | `REF_STALE` | 重新 outline 拿新 ref |
 | `FRAME_STALE` | frameId 已作废（iframe 跳转过）：重新 `frames`，别怀疑 CSP |
 | `REPLAY_INCOMPLETE` | 抓到的请求体/URL 被截断，默认不重放：显式传完整 `body`/`url`，或 `dryRun:true` 只看不发 |
@@ -243,6 +243,32 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | 探针 id 拿到「同号但不同帧」的请求 | **不会报错，是静默取错**。看回执里的「帧：… · 探针 id f4:p4」：顶层是 `f0:pN`，iframe 里是 `f<frameId>:pN`；回执出现「⚠️ 同一个探针号在别的帧也有」就说明你抄错帧了，按候选里的 `f<帧号>:p<n>` 重查（1.25.0） |
 
 验证「成没成」：勾选看 `isChecked`，填表看 `verified`，点击加 `expect`，长文本看 `length`。
+
+### 8.1 页面主线程卡死 / 疑似死循环（1.28.0）
+
+**症状**：`eval`/`read`/`click` 全部超时；`diag` 有时还回「可以干活」，再发命令就 `COMMAND_TIMEOUT`；
+扩展跟着掉线，连 `status` 都查不了；任务管理器里那个标签页的渲染进程 CPU 100%、内存一直涨。
+
+**判据**（满足两条就按死循环处理，别再反复重试）：
+- 连续 2~3 条页面命令超时（`PAGE_BUSY` / `COMMAND_WATCHDOG` / 宿主 `COMMAND_TIMEOUT`）；
+- 页面没有新请求、DOM 也没变化：先 `networkLog`——1.28.0 起页面没响应时会降级只回 CDP 缓冲，并标 `⚠️ 页面探针没响应`；
+- 同一标签页 `reload` 后立刻恢复 → 是页面代码死循环，不是扩展坏了。
+
+**能做什么 / 不能做什么**（Chrome 158 实测，省得再试一遍）：
+- ❌ `cdp` 的 `Profiler.*`、`Schema.*` 域已经不在协议里，抓不到 CPU profile；
+- ❌ 页面卡在同步死循环时 `Debugger.pause` 打不断，`chrome.debugger` 连 attach 都可能挂住；
+- ❌ `chrome.debugger` 不能 attach `chrome://` 页；但**可以** attach `chrome-extension://` 页面（重载扩展就靠它）；
+- ✅ `action=close` / `action=reload` 是浏览器层操作，页面卡死也能执行（会杀掉渲染进程，现场丢失）；
+- ✅ `networkLog` / `logs` 会降级返回 CDP 部分，够判断「点这一下到底发没发请求」——请求没发出 = 纯前端卡死。
+
+**恢复顺序**：
+1. `action=close` 关掉卡死的标签（现场不要了才用 `reload`）；
+2. 扩展本身假死（`status` 显示未连接 / 最后轮询停在几分钟前）→ `{"action":"rescue"}`：先叫醒（让 Chrome 打开扩展页），
+   不行再硬救（结束 Chrome 的 `--extension-process`，让 SW 重建）；只想叫醒就传 `hard:false`；
+3. 还不行：`chrome://extensions` 点扩展的「重新加载」→ 再不行重启 Chrome。
+
+**防呆**：生产环境遇到「一点就卡」的按钮，别点第二次；要排查就用 `netBlock` 拦住写请求，
+再看 `networkLog` 有没有发出请求（2026-12-02 数据转储的「编辑/添加」就是这个形态）。
 
 ## 9. 升级/重载铁律
 
@@ -267,7 +293,9 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   `lib/extra.js`（**`vue` 支持多 Vue 应用**：枚举所有 `__vue_app__` 根、`scope:"all"/"current"`、`root`、`maxNodes`、回执写「几个应用/看的是哪个/遍历了多少」；`findKey`/`name` 跨应用搜；`networkLog` 空结果提示「弹窗早于探针打开，重开复现」；`sourceSearch` 默认扫 80 个脚本、上限 200）+ `lib/actions.js`（`eval` 结果超 6000 字时提示加 `saveTo`）+ `lib/index.js`（schema 加 `scope`/`root`/`maxNodes`）+ `page.js`（`check` 失败时识别「单选表格：框只回显、行选中才生效」并提示查 rowKey；`outline` 不再因 `opacity:0` 跳过 Element 的 radio/checkbox，表格里的单选按行文本命名）+ 文档（SKILL 的 saveTo 路径基准、单选表格、多应用；`references/vue-call.md`、`references/tables-dialogs.md`）→ 扩展重载 + 页面 F5 + 重启 DSH。
 - 1.27.0 的改动（一次「MOM 批次追溯页面截图黑边」的复盘）：
   `executor.js`（`capture` 回读 `inPageViewport`，回执字段加 `cssWidth/cssHeight/pixelWidth/pixelHeight/dpr/pageZoom/unit`；`unit:"css"` 按 CSS 尺寸输出；视口截图 `captureBeyondViewport=false`；`diag` 加视口/DPR/缩放、新增 `zoom` 动作）+ `cdp.js`（`captureRegion` 超时退回不跨视口再试一次；`emulate` 回读实际视口并按页面缩放补偿 CSS 尺寸）+ `page.js`（`inPageQuery` 支持 `text`/`exact`，只回直接持有文本的可见元素；`inPageViewport` 加 outerWidth/visualViewport）+ `lib/actions.js`（截图回执用 PNG/JPEG 头读真实像素并给黑边警告；`diag` 打印视口；`query` 透传 text；`open/navigate` 对 blob/file 预警）+ `lib/extra.js`（`emulate` 打印请求/实际、新增 `zoom`）+ `lib/index.js`（schema 加 `unit`/`zoom`）+ 文档（§5.1 截图尺寸/缩放、§5.2 同源静态页测试、错误码补截图/ blob）→ 扩展重载 + 页面 F5 + 重启 DSH。
-- 判据：`diag` 里 `cs.pageVersion` 应为 `1.27.0`；`status` 里扩展版本 `1.27.0`。
+- 判据：`diag` 里 `cs.pageVersion` 应为 `1.28.0`；`status` 里扩展版本 `1.28.0`。
+- 1.28.0 的改动（一次「生产页面点编辑卡死」的排查带出来的四件事）：
+  `background.js`（**看门狗按动作分级**：页面类 20 秒、导出/流程等长动作按自己的预算，卡住立刻回错并让轮询复活；超时自动 `detach` 卡住标签的 CDP 会话——以前默认 90 秒，一条卡住的命令会让整个工具掉线）+ `executor.js`（**`logs`/`networkLog` 降级**：attach 2.5 秒、探针 1.5 秒硬上限，超时只回 CDP 缓冲并标 `probeUnavailable`/`cdpAttachSkipped`）+ `lib/rescue.js` 新增 `action=rescue`（叫醒扩展页 → 硬救结束 `--extension-process`）+ `lib/extra.js`/`lib/index.js`（rescue 动作与 `hard` 参数、降级提示）+ 文档（§8.1 页面卡死/死循环）→ 扩展重载 + 重启 DSH。
 
 ## 10. 安全
 
@@ -285,6 +313,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - **`cdp`**：任意协议透传，能改页面/网络/模拟环境；优先用专用动作，确需透传时一次只发一条、先只读方法。
 - **`login` / `sites`**：密码只从 `sites.json` 或参数取，不回显；`sites` 的 `add/set` 会写本机 `~/.dsh/chrome/sites.json`（明文，仅当前用户可读），不用时删掉。
 - **`dialog` / `drag` / `emulate` / `metrics` / `detach` / `abort` / `downloads` / `tabEvents`**：低频动作，参数以工具 schema 为准；`dialog op:set` 会改后续弹窗策略，`emulate` 改视口/限速/CPU，排查完记得 `device:"reset"`、`network:"reset"`。
+- **`rescue`**（1.28.0）：会调起 Chrome 打开扩展页，`hard` 时还会结束 Chrome 的扩展进程（扩展页/弹窗会重开一次）。只在扩展假死、普通命令都投不进去时用；别拿它当 `status` 的替代品。
 - `force:true` 只用于「确认前置条件已满足、按钮仍被误判禁用」的情况；不要拿它绕过真正的业务校验。
 
 ## 11. 深入配方

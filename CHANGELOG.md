@@ -2,6 +2,27 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.28.0 改了什么（一次「生产页面点编辑就卡死」的排查：工具自己被拖垮了 10 次）
+
+任务：查「数据转储 → 编辑」为什么一点整页卡死（页面侧最后确认是前端死循环，另案）。
+页面没什么可查的——**排查过程**反而被工具链挡了四道：
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| 一条卡住的命令拖垮整个工具 | 页面死循环时，注入 / CDP 命令挂在 SW 里；轮询是 `await handleCommand` 串行的，默认看门狗 90 秒 → 桥侧显示「扩展未连接」，`status` / `logs` 全查不了。10 分钟里掉了 10 次，每次只能人工杀扩展进程 | 看门狗**按动作分级**：页面类 20 秒、导出/流程等长动作按自己的预算（`wait` 按它要求的时长），带 `timeoutMs` 的按「它 + 8 秒」，总上限 90 秒；超时立刻回 `COMMAND_WATCHDOG` 并让轮询复活 |
+| 卡死的调试会话挡住后续命令 | 页面卡住后 `Debugger.enable` / `attach` 一直不返回，再操作就报「Another debugger is already attached」 | 看门狗触发时**自动 `detach`** 该标签的 CDP 会话（`detach` 是浏览器层操作，渲染进程卡死也能完成） |
+| 最该看证据时 `networkLog` / `logs` 整条超时 | 这两个动作要 `attach + enable` 再逐帧读页面探针；页面一卡，两次都会永远挂着，命令 20 秒后整条超时，什么都拿不到 | attach 给 2.5 秒、探针给 1.5 秒**硬上限**；超时就只回 CDP 缓冲，回执标 `probeUnavailable` / `cdpAttachSkipped` 并提示「页面探针没响应，这次只有 CDP 部分」 |
+| 扩展假死只能人工救 | 当时靠「找 `--extension-process` 杀掉」+「开 `chrome-extension://<id>/popup.html` 执行 `chrome.runtime.reload()`」两步手工恢复 | 新增 `action=rescue`：先叫醒（让 Chrome 打开扩展页）→ 不行再硬救（结束扩展进程让它重建）；`hard:false` 只叫醒。走宿主侧，扩展假死时也能执行 |
+| 文档没写这类故障 | 只知道「PAGE_BUSY 等 1~2 秒重试」，遇到同步死循环会一直重试 | SKILL 新增 §8.1「页面主线程卡死 / 疑似死循环」：症状、判据、Chrome 158 里能做什么/不能做什么、恢复顺序、生产防呆 |
+
+自测：`node --test tests/*.test.mjs` 16 个文件全过；真机冒烟——把一个标签页 `setTimeout(()=>{while(true){}})` 冻住后，
+`networkLog` 4 秒返回 CDP 行（attach 2.5s + 探针 1.5s 到点降级），`eval` 20 秒回 `COMMAND_WATCHDOG`，
+之后 `status` 仍显示扩展在线（改动前会掉线一分半以上）。
+
+> 升级注意：`extension/background.js`、`extension/executor.js`、`extension/page.js`（版本号）、`lib/actions.js`、`lib/extra.js`、`lib/index.js`
+> 和新增的 `lib/rescue.js` 都有改动 → **重载扩展 + 目标页 F5 + 重启 DSH**（`rescue` 在宿主侧，必须重启 DSH 才会出现）。
+> 判据：`diag` 的 `cs.pageVersion` 与 `status` 的扩展版本都是 `1.28.0`。
+
 ## 1.27.0 改了什么（一次「MOM 批次追溯页面截图黑边」的复盘）
 
 任务：给间歇生产做一套批次追溯 HTML 页面，验收要 1920 宽的截图。业务 SQL 很快写完，时间全花在**截图尺寸对不上**和**测试页打不开**：
