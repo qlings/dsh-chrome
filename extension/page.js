@@ -16,7 +16,7 @@
 
   // 页面世界拿不到 chrome.runtime，版本只能手写；升级时与 manifest.json 的 version 同步。
   // 每次发布都跟着升：否则 diag 会一直提示「页面脚本是旧版，按 F5」。
-  const PAGE_VERSION = '1.25.1'
+  const PAGE_VERSION = '1.26.0'
 
   /* ------------------------------ 帧作用域 ------------------------------
    * 同源 iframe 在门户类页面里是常态（壳页 + 业务 iframe）：以前 read/click/
@@ -785,6 +785,12 @@
     if (!found.el) return { ok: false, ...found }
     const el = found.el
     const before = readState(el)
+    // 1.26.0：单选表格的「单选框点不亮」是高频误判。Element Plus 的单选表格
+    // （h-table / single-table）把 radio 当回显用：:value/:model-value 都绑在行主键上，
+    // 点框只会让行变成 current-row，勾选态由「行选中」驱动。先记下行的上下文，
+    // 失败时能直接告诉调用方该点行、还是该查 rowKey。
+    const rowEl = el.closest && el.closest('tr')
+    const inTable = Boolean(rowEl && rowEl.closest && rowEl.closest('.el-table, .el-table__body, table'))
     const out = {
       ok: true,
       checked: before.value,
@@ -835,7 +841,21 @@
     if (current !== want) {
       out.ok = false
       out.errorCode = 'CHECK_FAILED'
-      out.error = '点了 ' + out.attempts + ' 次，选中态还是 ' + current + '（想要 ' + want + '）。可能这个元素不是真正的勾选控件，试试 target 指到 input 或 .el-checkbox__inner。'
+      // 1.26.0：单选表格里「点框没反应」不是控件找错了，而是它本来就只回显。
+      const rowSelected = Boolean(rowEl && rowEl.classList && rowEl.classList.contains('current-row'))
+      const isRadio = String(el.type || '').toLowerCase() === 'radio' || el.getAttribute('role') === 'radio'
+      if (isRadio && inTable) {
+        out.radioInTable = true
+        if (rowSelected) out.rowSelected = true
+        out.error = '点了 ' + out.attempts + ' 次，选中态还是 ' + current + '（想要 ' + want + '）。'
+          + (rowSelected
+            ? '行已经被选中（current-row），但单选框没变——这张表是「单选框只回显、行选中才生效」的写法。'
+            : '这张表看起来是「单选框由行选中驱动」：框本身只是把行主键回显成 checked。')
+          + '改点整行（click 不传 target，或 check 传 rowText 但把 target 指到 tr/td）；'
+          + '若点行也不亮，检查行的 rowKey 字段——数据里缺 id/code 时所有行同键（null），单选框永远勾不上：用 vue 查 findKey:"clickRow"，或看 rowKeyFn(row) 的值。'
+      } else {
+        out.error = '点了 ' + out.attempts + ' 次，选中态还是 ' + current + '（想要 ' + want + '）。可能这个元素不是真正的勾选控件，试试 target 指到 input 或 .el-checkbox__inner。'
+      }
     }
     return out
 
@@ -1922,8 +1942,27 @@
         const title = svg.querySelector('title')
         if (title) return norm(title.innerText)
       }
-      if (el.labels && el.labels.length) return norm(el.labels[0].innerText)
+      if (el.labels && el.labels.length) {
+        const lt = norm(el.labels[0].innerText)
+        if (lt) return lt
+      }
       const tag = el.tagName.toLowerCase()
+      const t0 = String(el.type || '').toLowerCase()
+      // 1.26.0：表格里的单选框/复选框外层 label 是空的（没有文字），
+      // 名字退回「行文本 / 所在单元格 / 表单项」——不然 17 行全是「(无名称)」，
+      // 分不清哪一行，check 也没法按 rowText 定位。
+      if (t0 === 'radio' || t0 === 'checkbox') {
+        const row = el.closest && el.closest('tr')
+        if (row) {
+          const rt = norm(row.innerText || row.textContent)
+          if (rt) return rt.slice(0, 60)
+        }
+        const cell = el.closest && el.closest('.el-form-item, .form-item, td, .cell, .el-radio-group, .el-checkbox-group')
+        if (cell) {
+          const ct = norm(cell.innerText || cell.textContent)
+          if (ct) return ct.slice(0, 60)
+        }
+      }
       if (tag === 'input' || tag === 'textarea' || tag === 'select') {
         const t = String(el.type || '').toLowerCase()
         return norm(el.placeholder || el.name || el.id || (t === 'submit' || t === 'button' ? el.value : ''))
@@ -1934,7 +1973,23 @@
       const rect = el.getBoundingClientRect()
       if (!(rect.width > 0 && rect.height > 0)) return false
       const style = window.getComputedStyle(el)
-      if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') return false
+      if (style.visibility === 'hidden' || style.display === 'none') return false
+      if (style.opacity === '0') {
+        // 1.26.0：Element Plus 把单选框/复选框的原生 input 设成 opacity:0，
+        // 可点的其实是外层 label。以前一刀切判「不可见」，整张表的单选框在
+        // outline 里一个都不出现（2026-12-02 关联指标弹窗 17 个 radio 全被跳过，
+        // 只能改用 eval 手写查询）。这里改成：只要外层 label 看得见，就把 input 列出来。
+        const t = String(el.type || '').toLowerCase()
+        if (t === 'radio' || t === 'checkbox') {
+          const box = el.closest && el.closest('label, .el-radio, .el-checkbox, .el-switch, [role="radio"], [role="checkbox"]')
+          if (box) {
+            const br = box.getBoundingClientRect()
+            const bs = window.getComputedStyle(box)
+            if (br.width > 0 && br.height > 0 && bs.visibility !== 'hidden' && bs.display !== 'none' && bs.opacity !== '0') return true
+          }
+        }
+        return false
+      }
       return true
     }
 

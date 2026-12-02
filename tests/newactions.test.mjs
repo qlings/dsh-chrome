@@ -51,7 +51,10 @@ const bridge = {
     }
     if (action === 'eval') {
       const code = String(params.code || '')
-      if (code.includes('sourceSearchPageFn') || code.includes('scan') || code.includes('getEntriesByType')) {
+      // 1.26.0：原来还看 code.includes('scan') 兜底，结果 vue 的源码里也出现了
+      // scanned（多应用/遍历计数），把 vue 调用误判成 sourceSearch。
+      // 现在按 sourceSearch 体内独有的调用识别（箭头函数 toString 不带变量名）。
+      if (code.includes('sourceSearchPageFn') || code.includes('getEntriesByType')) {
         return {
           ok: true, tab, type: 'object',
           value: {

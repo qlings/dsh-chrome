@@ -383,4 +383,34 @@ console.log('15) vue findKey：按键名定位组件')
   ok(seen && seen.frame === 10, 'vue 把 frame 传给了 eval（门户 iframe 里才找得到业务组件）', JSON.stringify(seen && { frame: seen.frame }))
 }
 
+/* --------------------- 16. vue 多应用 + 帧 + 遍历规模（1.26.0） --------------------- */
+console.log('16) vue：多应用/帧/遍历上限都要写在回执里')
+{
+  // 2026-12-02：h-dialog-select 用 createApp 把弹窗挂成第二个 Vue 应用，
+  // 以前 vue 只认 #app，弹窗里的表直接报「没找到 Vue 组件」。
+  const multi = await act(bridgeOf({
+    eval: () => ({
+      ok: true, tab, type: 'object', execFrameId: 15,
+      value: {
+        found: true, version: 3, name: 'HSingleTable', uid: 13, tag: 'div', path: ['App', 'HSingleTable'],
+        dataKeys: ['clickRow'], methods: [], props: [],
+        apps: [{ index: 0, name: 'App', uid: 2, host: 'div#app' }, { index: 1, name: 'selectDialogComp', uid: 0, host: 'div' }],
+        appIndex: 1, appsCount: 2, scanned: 806, truncated: true,
+      },
+    }),
+  }), 'vue', { frame: 15, findKey: 'clickRow' })
+  ok(/页面有 2 个 Vue 应用/.test(multi.message), '写出页面有几个 Vue 应用', multi.message.split('\n')[0])
+  ok(/这次看的是 #1/.test(multi.message), '点名这次看的是哪个应用')
+  ok(/frame=15/.test(multi.message), '回执写帧号（查错帧时能看出来）')
+  ok(/遍历了 806 个组件实例/.test(multi.message) && /已到上限/.test(multi.message), '遍历规模与上限提示')
+
+  const notFound = await act(bridgeOf({
+    eval: () => ({
+      ok: true, tab, type: 'object',
+      value: { found: false, note: '这个节点往上没有 Vue 实例', apps: [{ index: 0, name: 'App', uid: 2, host: 'div#app' }, { index: 1, name: 'selectDialogComp', uid: 0, host: 'div' }] },
+    }),
+  }), 'vue', { selector: '.el-dialog .el-table' })
+  ok(/页面有 2 个 Vue 应用/.test(notFound.message) && /独立挂载|createApp|一起搜/.test(notFound.message), '找不到时提示多应用打法', notFound.message)
+}
+
 process.exit(fails ? 1 : 0)
