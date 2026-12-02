@@ -91,6 +91,24 @@ function timeoutError(ms, extra) {
   }
 }
 
+/**
+ * 给「可能永远不返回」的 Promise 加硬上限（1.28.0）。
+ *
+ * 页面主线程要是同步死循环，`chrome.scripting.executeScript`（读探针）和
+ * `chrome.debugger.sendCommand`（attach / enable）都会一直挂着——2026-12-02 排查
+ * 「点编辑后页面卡死」时，networkLog 就是被这两件事拖到宿主超时，最该看证据的时候
+ * 反而什么都拿不到。取证类动作应当降级：超时就返回 fallback，由调用方在回执里说明。
+ */
+function withDeadline(promise, ms, fallback) {
+  let timer = null
+  const guard = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(fallback), Math.max(200, Number(ms) || 1000))
+  })
+  return Promise.race([Promise.resolve(promise).catch(() => fallback), guard]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
+}
+
 /** 走常驻 content script（最快，主 frame 和装了 content script 的子 frame 都行）。 */
 function viaContentScript(tabId, fnName, args, timeoutMs, frameId = 0) {
   return new Promise((resolve) => {
@@ -1539,17 +1557,23 @@ export async function runCommand(cmd) {
       case 'logs': {
         const { tab, via: v } = await loc(); via = v
         // 先 attach + enable：日志只从「挂上之后」开始抓，先说清楚，别让模型以为能回看
-        await cdp.ensure(tab.id, { domains: ['Runtime', 'Log'] })
+        // 1.28.0：页面不响应时 attach / 探针都可能一直挂着 → 各给硬上限，降到只用 CDP
+        // 缓冲，并在回执里标出来（页面卡死时「没有日志」不代表页面没问题）。
+        const attached = await withDeadline(cdp.ensure(tab.id, { domains: ['Runtime', 'Log'] }).then(() => true), 2500, false)
         const out = cdp.consoleRows(tab.id, p.limit)
         // CDP 挂上之前的报错，靠页面探针补（用户点完才来问的典型场景）。
         // 探针是 per-window 的：主帧 + 每个 iframe 都要读，否则只能看到壳页那几条。
-        const probe = await readProbeAll(tab.id)
-        const merged = mergeProbeRows(out.rows, probe.con, p.limit, (r) => `${r.level || ''}|${String(r.text || '').slice(0, 120)}`)
+        const probe = await withDeadline(readProbeAll(tab.id), 1500, null)
+        const probeData = probe || { net: [], con: [], frames: 0, perFrame: [] }
+        const merged = mergeProbeRows(out.rows, probeData.con, p.limit, (r) => `${r.level || ''}|${String(r.text || '').slice(0, 120)}`)
         const level = p.level ? String(p.level).toLowerCase() : ''
         const rows = level ? merged.rows.filter((r) => String(r.level).toLowerCase() === level) : merged.rows
         data = {
           ok: true, rows, total: out.total + merged.probeAdded, returned: rows.length, level,
-          source: merged.source, probeRows: merged.probeAdded, probeFrames: probe.perFrame.length,
+          source: merged.source, probeRows: merged.probeAdded, probeFrames: probeData.perFrame.length,
+          // 1.28.0：降级标记（宿主回执据此提示「页面没响应，本次只拿到 CDP 部分」）
+          probeUnavailable: !probe,
+          cdpAttachSkipped: !attached,
           tab: tabBrief(tab),
         }
         break
@@ -1557,14 +1581,17 @@ export async function runCommand(cmd) {
 
       case 'networkLog': {
         const { tab, via: v } = await loc(); via = v
-        await cdp.ensure(tab.id, { domains: ['Network'] })
+        // 1.28.0：页面卡死时 attach / 探针会一直挂着（见 logs 的注释），这里同样降级：
+        // 只用 CDP 缓冲照样能回答「点了编辑到底发没发请求」，别再整条命令超时。
+        const attached = await withDeadline(cdp.ensure(tab.id, { domains: ['Network'] }).then(() => true), 2500, false)
         // 1.12.0：先取整个环，再过滤，最后才截断。
         // 以前是 networkRows(tabId, limit) → merge(limit) → filter，limit 小的时候
         // 等于「只在最新 N 条里找」，缓冲里明明有的请求会过滤成 0 条（2026-11-23 实测）。
         const out = cdp.networkRows(tab.id, ALL_ROWS)
-        const probe = await readProbeAll(tab.id)
+        const probe = await withDeadline(readProbeAll(tab.id), 1500, null)
+        const probeData = probe || { net: [], con: [], frames: 0, perFrame: [] }
         // 跨帧 + 跨来源去重（见 mergeNetworkRows 注释）
-        const merged = mergeNetworkRows(out.rows, probe.net, ALL_ROWS)
+        const merged = mergeNetworkRows(out.rows, probeData.net, ALL_ROWS)
         const sel = selectRows(merged.rows, {
           filter: p.filter, ignore: p.ignore, frame: p.frame,
           limit: p.limit, collapse: p.collapse !== false, unique: p.unique === true,
@@ -1589,7 +1616,10 @@ export async function runCommand(cmd) {
           unique: sel.unique, uniqueDropped: sel.uniqueDropped,
           filter: sel.filter, frame: p.frame != null ? Number(p.frame) : null, ignore: p.ignore || null,
           source: merged.source, probeRows: merged.probeAdded, withBody, withHeaders,
-          probeFrames: probe.perFrame.length, framesWithTraffic: probe.perFrame.filter((f) => f.net > 0).length,
+          probeFrames: probeData.perFrame.length, framesWithTraffic: probeData.perFrame.filter((f) => f.net > 0).length,
+          // 1.28.0：页面没响应时的降级标记（宿主回执会据此提示「只拿到 CDP 部分」）
+          probeUnavailable: !probe,
+          cdpAttachSkipped: !attached,
           hint: [
             sel.truncated ? `匹配 ${sel.matched} 条，只给了最新 ${sel.kept} 条：要看更早的加大 limit（上限 400），或加 filter 缩小范围。` : '',
             sel.unique ? `已按接口去重：${sel.uniqueDropped} 条重复调用合并（×N 是次数）。要看逐条加 unique:false。` : '',
@@ -1597,6 +1627,8 @@ export async function runCommand(cmd) {
             sel.ignored ? `ignore 正则排掉 ${sel.ignored} 条（心跳这类）。` : '',
             withBody ? '标了「有请求体」的行可以用 networkDetail（filter 或 index）看提交内容。' : '',
             withHeaders ? '⚑ 开头的行带了 X-*/moduleCode 这类头：数据权限、租户、版本往往由头决定，先看 networkDetail 的头，再怀疑数据。' : '',
+            !attached ? 'CDP 挂载超时（页面主线程可能被占死）：这次只有已有缓冲，新请求/新日志抓不到；确认页面是不是卡住了。' : '',
+            !probe ? '页面探针 1.5s 没响应（页面可能死循环/主线程被占死），本次只有 CDP 部分。' : '',
           ].filter(Boolean).join(' ') || '没有带请求体/请求头的记录：可能都是 GET，或请求发生在 probe 装上之前（刷新页面后才有）。',
           tab: tabBrief(tab),
         }
