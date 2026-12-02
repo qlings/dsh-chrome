@@ -2,6 +2,21 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.25.1 改了什么（发版后现场验证 findKey，抓到一个老 bug）
+
+1.25.0 的 `findKey` 在 MOM 门户上死活找不到 `searchForm`，回执给的是壳页的 `ElConfigProvider > App`。
+查下来不是 findKey 的问题：**`vue` 动作从来没把 `frame` 传给 `eval`**（`sourceSearch` 传了，`vue` 漏了）。
+门户的业务页都在 iframe 里，所以 `vue` 一直在**顶层壳页**上找组件——`tree` 也给的是壳页的树。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| `vue` 忽略 `frame` | 传了 `frame:10`，回执却是壳页的组件树；`findKey:"searchForm"` 永远 miss，`pick` 也只能 pick 到壳页的 `elementLocale` | `case 'vue'` 的 `call('eval', …)` 补上 `frame: params.frame`；`vue` 找不到组件 / findKey 未命中且没给 frame 时，直接提示「门户业务页在 iframe 里，先 frames 拿 frameId」 |
+| 验证方式 | 差点以为是 `dataOf` 合并没生效 | 现场用「把函数源码抠出来当 snippet 在 frame 里跑」的办法，证明同帧同代码是能命中的——差异只在传输的 frame |
+
+自测：`tests/extra.test.mjs` 第 15 组新增「vue 把 frame 传给 eval」。
+
+> 升级注意：只改了 `lib/extra.js`（+ 版本号）→ **重启 DSH**；扩展代码没变，但版本号抬了，最好顺手在 `chrome://extensions` 刷新 + 目标页 F5。判据：`diag` 的 `cs.pageVersion` 与 `status` 的扩展版本都是 `1.25.1`。
+
 ## 1.25.0 改了什么（「报表跳转要带筛选」的排查：被探针 id 撞了一轮）
 
 任务：别的报表要跳到「工艺事件」页，而且落地就得只剩那一条（按编码）。真正花时间的不是业务，

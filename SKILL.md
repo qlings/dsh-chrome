@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.25.0）
+# chrome —— 接管本机 Chrome（v1.25.1）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -159,6 +159,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 - `vue` 回组件名、props、data 键、methods；`call` 优先走 `exposed`，其次 `setupState`/`ctx`。
 - **按状态键找组件用 `findKey`（1.25.0）**：`{"action":"vue","findKey":"searchForm"}` 会在整棵组件树里找 setupState/$data 带这个键的组件，回它的名字、路径和当前值（服务端渲染式页面里，`searchForm`、`defaultFilter` 只挂在 App 组件上，按 DOM 定位拿不到）。比手写 `_vnode.component` → `subTree` 遍历稳，省一轮试错。
+- **门户里必须传 `frame`（1.25.1 起 `vue` 才认）**：业务页在 iframe 里，不传 frame 就只在**顶层壳页**上找组件——回执会是壳页的 `ElConfigProvider > App`、`pick` 只能 pick 到 `elementLocale`，`findKey` 永远 miss。先 `frames` 拿 frameId，再 `{"action":"vue","frame":10,"findKey":"searchForm"}`。
 - 弹窗打不开（无 DOM 入口、按钮 disabled）时，用 `call` 调 `openDialog` 一类方法最稳。
 - `app._instance` 常为 null：根实例用 `document.querySelector('#app')._vnode.component`。
 - 无保护的 vnode 递归会把页面卡死；必须带 `seen` + `maxDepth`。
@@ -213,7 +214,8 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   `lib/actions.js`（`wait time:N` 不再被 23 秒默认超时截断；`close` 支持 `closeOthers`/`tabIds` 批量；片段首次使用时从包内 seed 到用户目录）+ `lib/extra.js`（`fetch`/`replay` 请求头含非 ISO-8859-1 字符时自动 `encodeURIComponent` 并点名）+ `executor.js`（注入没抢到主线程先自动重试一次，PAGE_BUSY 不再等于「没执行」）+ 新增 `snippets/mom-api.js`、`snippets/mom-menu-stats.js` + 文档（`eval` 也支持 `saveTo`、`__dshChunks` 超时抢救、主列表接口怎么挑）→ 扩展重载 + 页面 F5 + 重启 DSH。
 - 1.25.0 的改动（一次「报表跳转要带筛选」的排查带出来的三件事）：
   `executor.js`（探针 id **顶层也带 `f0:`** 前缀；`networkDetail` 带回「同号探针在别的帧」候选）+ `lib/extra.js`（`vue` 新增 `findKey`，可按 setupState/$data 键名定位组件并回值；`dataOf` 合并 setupState，setup 组件的 data 键/pick 不再为空；networkDetail 回执写明「帧 + 探针 id」）+ `lib/index.js`（`findKey` 进 schema）+ 新增 `snippets/mom-page-probe.js` + 文档（`references/mom-backend.md` 增「页面支不支持 URL 参数」与「部署源码定位」两节）→ 扩展重载 + 页面 F5 + 重启 DSH。
-- 判据：`diag` 里 `cs.pageVersion` 应为 `1.25.0`；`status` 里扩展版本 `1.25.0`。
+- 1.25.1 的改动（发版后现场验证 findKey 抓到的老 bug）：`lib/extra.js` 的 `vue` 补 `frame: params.frame`——以前 `vue` 从不把 frame 传下去（`sourceSearch` 传了、`vue` 漏了），门户里等于永远在看壳页；找不到组件 / `findKey` 未命中时也会提示「业务页在 iframe，先 frames」。→ **重启 DSH**；版本号抬了，顺手重载扩展 + 页面 F5。
+- 判据：`diag` 里 `cs.pageVersion` 应为 `1.25.1`；`status` 里扩展版本 `1.25.1`。
 
 ## 10. 安全
 

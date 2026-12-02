@@ -368,6 +368,19 @@ console.log('15) vue findKey：按键名定位组件')
     eval: () => ({ ok: true, tab, type: 'object', value: { found: true, version: 3, name: 'App', dataKeys: [], methods: [], props: [], findKey: 'nope', findKeyMissed: true } }),
   }), 'vue', { findKey: 'nope' })
   ok(/没找到任何组件的 setupState\/\$data 里带键「nope」/.test(miss.message), '没命中时说清怎么换打法', miss.message)
+
+  // 1.25.1：vue 必须把 frame 传下去。门户的业务页都在 iframe 里，不传就只在壳页上找组件
+  // （2026-12-02 实测：回执给的是 shell 的 ElConfigProvider > App，业务页的 searchForm 永远找不到）。
+  let seen = null
+  const capturing = {
+    async call(action, p) {
+      if (action !== 'eval') throw new Error('unexpected action ' + action)
+      seen = p
+      return { ok: true, tab, type: 'object', value: { found: true, version: 3, name: 'App', dataKeys: [], methods: [], props: [], findKey: 'searchForm', findKeyOwner: 'App', findKeyValue: '{}' } }
+    },
+  }
+  await act(capturing, 'vue', { frame: 10, findKey: 'searchForm' })
+  ok(seen && seen.frame === 10, 'vue 把 frame 传给了 eval（门户 iframe 里才找得到业务组件）', JSON.stringify(seen && { frame: seen.frame }))
 }
 
 process.exit(fails ? 1 : 0)
