@@ -16,7 +16,7 @@
 
   // 页面世界拿不到 chrome.runtime，版本只能手写；升级时与 manifest.json 的 version 同步。
   // 每次发布都跟着升：否则 diag 会一直提示「页面脚本是旧版，按 F5」。
-  const PAGE_VERSION = '1.26.0'
+  const PAGE_VERSION = '1.27.0'
 
   /* ------------------------------ 帧作用域 ------------------------------
    * 同源 iframe 在门户类页面里是常态（壳页 + 业务 iframe）：以前 read/click/
@@ -336,6 +336,9 @@
     const opts = args || {}
     const selector = opts.selector || '*'
     const limit = Math.max(1, Math.min(500, Number(opts.limit) || 50))
+    const needle = String(opts.text == null ? '' : opts.text).replace(/\s+/g, ' ').trim()
+    const wantExact = opts.exact === true
+    const skipTag = /^(SCRIPT|STYLE|NOSCRIPT|HEAD|META|LINK|TITLE|HTML|BODY)$/
     const cssPath = (el) => {
       if (el.id) return '#' + CSS.escape(el.id)
       const bits = []
@@ -350,6 +353,23 @@
       }
       return bits.join(' > ')
     }
+    const ownText = (el) => {
+      let s = ''
+      for (const n of el.childNodes || []) if (n.nodeType === 3) s += n.textContent
+      return s.replace(/\s+/g, ' ').trim()
+    }
+    /* 只认“自己直接写着这段字”的元素：避免 text 命中时把 html/body/祖先容器一起返回，
+       2026-12-02 实测 query text:"间歇生产" 返回 613 个（含 html/head/script）。 */
+    const hitText = (el) => {
+      if (!needle) return true
+      if (skipTag.test(el.tagName)) return false
+      const full = String(el.innerText || el.value || '').replace(/\s+/g, ' ').trim()
+      if (!full) return false
+      if (wantExact) return full === needle
+      const own = ownText(el)
+      if (own && own.includes(needle)) return true
+      return (el.children || []).length === 0 && full.includes(needle)
+    }
     let nodes
     let hits = []
     try {
@@ -360,6 +380,22 @@
       }
       nodes = hits.map((h) => h.el)
     } catch (e) { return { ok: false, errorCode: 'BAD_SELECTOR', error: '选择器不合法: ' + e.message } }
+    if (needle) {
+      nodes = nodes.filter(hitText)
+      // 文字被拆在多个子节点里时（<li><span>间歇</span><span>生产</span></li>），
+      // 退一步取“最深一层还能命中”的元素，别把整棵祖先树都返回。
+      if (!nodes.length && !wantExact) {
+        const loose = hits.map((h) => h.el).filter((el) => !skipTag.test(el.tagName) && String(el.innerText || '').includes(needle))
+        const set = new Set(loose)
+        nodes = loose.filter((el) => !Array.from(el.querySelectorAll ? el.querySelectorAll('*') : []).some((ch) => set.has(ch)))
+      }
+    }
+    if (needle || opts.visible === true) {
+      nodes = nodes.filter((el) => {
+        const rect = el.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0
+      })
+    }
     const frameOf = new Map(hits.map((h) => [h.el, h.frame]))
     const rows = nodes.slice(0, limit).map((el) => {
       const rect = el.getBoundingClientRect()
@@ -379,7 +415,7 @@
         stable: el.id && !/^(el-id-|:r[0-9a-z]+:)/i.test(el.id) ? 'id' : (text ? 'text' : 'selector'),
       }
     })
-    return { ok: true, count: nodes.length, shown: rows.length, rows, url: location.href, title: document.title }
+    return { ok: true, count: nodes.length, shown: rows.length, rows, text: needle, exact: wantExact, url: location.href, title: document.title }
   }
 
   /* ------------------------------ 点击 ------------------------------ */
@@ -2522,7 +2558,10 @@
       scrollY: window.scrollY,
       width: window.innerWidth,
       height: window.innerHeight,
+      outerWidth: window.outerWidth,
+      outerHeight: window.outerHeight,
       dpr: window.devicePixelRatio || 1,
+      vvScale: (window.visualViewport && window.visualViewport.scale) || 1,
       url: location.href,
     }
   }

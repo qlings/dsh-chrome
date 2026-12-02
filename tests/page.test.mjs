@@ -115,6 +115,21 @@ ok(again.rows.length === 1 && again.rows[0].ref === 'e1', '第二次 outline 只
 ok(byRef().length === 1, '上一轮的 ref 被清干净了（只剩本轮 1 个）', String(byRef().length))
 P.inPageOutline({ limit: 120 })
 
+/* ---------------- 1b. query 按文字过滤（1.27.0） ---------------- */
+console.log('1b) inPageQuery(text)')
+const liYes = mkEl('li', { text: '间歇生产' })
+const liNo = mkEl('li', { text: '生产管理' })
+const scriptText = mkEl('script', { text: '间歇生产' })
+const prevQSA = globalThis.document.querySelectorAll
+globalThis.document.querySelectorAll = (sel) => (sel === '*' ? [liYes, liNo, scriptText] : prevQSA(sel))
+const q = P.inPageQuery({ text: '间歇生产' })
+ok(q.ok === true && q.count === 1, 'text 只命中直接持有文本的元素', String(q.count))
+ok(q.rows[0] && q.rows[0].text === '间歇生产', '命中项文本正确')
+ok(q.rows.every((r) => r.tag !== 'script'), 'script 里的同名文字不算命中')
+const qExact = P.inPageQuery({ text: '间歇', exact: true })
+ok(qExact.count === 0, 'exact:true 不把“间歇生产”当成“间歇”')
+globalThis.document.querySelectorAll = prevQSA
+
 /* ---------------- 2. click 按 ref 定位 ---------------- */
 console.log('2) inPageClick(ref)')
 const clicked = P.inPageClick({ ref: 'e1' })

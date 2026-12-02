@@ -190,11 +190,26 @@ console.log('8) metrics / emulate')
   ok(/JS 堆 12MB/.test(m.message), '堆大小')
 
   const e = await act(bridgeOf({
-    emulate: () => ({ ok: true, tab, applied: { device: { name: 'mobile', width: 390, height: 844, deviceScaleFactor: 3 }, network: { name: 'slow3g', latency: 400 }, cpuThrottlingRate: 4 } }),
+    emulate: () => ({
+      ok: true, tab,
+      applied: {
+        device: { name: 'mobile', width: 390, height: 844, deviceScaleFactor: 3 },
+        actual: { innerWidth: 2560, innerHeight: 1440, dpr: 1.5 },
+        pageZoom: 0.75, retry: 1,
+        network: { name: 'slow3g', latency: 400 }, cpuThrottlingRate: 4,
+      },
+    }),
   }), 'emulate', { device: 'mobile', network: 'slow3g', cpuThrottlingRate: 4 })
-  ok(/视口：mobile 390×844 @3x/.test(e.message), '视口生效值')
+  ok(/视口：mobile 请求 390×844 @3x/.test(e.message), '视口请求值')
+  ok(/实际：2560×1440 CSS · DPR 1\.5 · 页面缩放 75%/.test(e.message), '回读实际视口')
+  ok(/⚠ 请求尺寸与实际不一致/.test(e.message), '尺寸不一致要警告')
   ok(/网络：slow3g（延迟 400ms）/.test(e.message), '网络生效值')
   ok(/CPU：4x/.test(e.message), 'CPU 生效值')
+
+  const z = await act(bridgeOf({
+    zoom: () => ({ ok: true, tab, zoom: 0.75, requested: 0.75 }),
+  }), 'zoom', { value: 0.75 })
+  ok(/页面缩放：75%/.test(z.message), 'zoom 回执给实际缩放')
 }
 
 /* ------------------------------ 9. cdp 透传 / 未知动作 ------------------------------ */

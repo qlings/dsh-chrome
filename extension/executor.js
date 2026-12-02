@@ -763,6 +763,13 @@ async function waitNavigation(tabId, timeoutMs = 20000, expectUrl) {  const star
 async function capture(tabId, opts = {}) {
   const tab = await chrome.tabs.get(tabId)
 
+  // 视口信息即使给了 clip 也要拿：截图回执要报 DPR / 页面缩放 / CSS 尺寸。
+  // 2026-12-02 实测：Chrome 页面缩放 75% 时 innerWidth=1920、outerWidth=1440，
+  // Page.captureScreenshot 按设备像素出图（3840），页面却只画了 2880（CSS×1.5），
+  // 右下 25% 是黑的；不把这两个数报出来，用户只能靠猜。
+  const vp = await exec(tabId, 'inPageViewport', {}, { timeoutMs: 6000 }).catch(() => null)
+  const vpOk = vp && vp.ok !== false && Number(vp.width) > 0
+
   // 裁剪区域：元素 → 元素矩形；给了 clip → 用它；否则整屏视口。
   // 全部换算成「文档坐标」（CDP 的 clip 用的是文档坐标）。
   let clip = null
@@ -783,33 +790,41 @@ async function capture(tabId, opts = {}) {
       height: Number(opts.clip.height || opts.clip.h) || 0,
     }
     cropInfo = { clip }
-  } else {
-    const vp = await exec(tabId, 'inPageViewport', {}, { timeoutMs: 6000 })
-    if (vp && vp.ok !== false && vp.width > 0) {
-      clip = { x: vp.scrollX, y: vp.scrollY, width: vp.width, height: vp.height }
-    } else if (tab.width > 0 && tab.height > 0) {
-      // 量不到视口（content script 还没就绪 / 刚 reload）时别放弃 clip：
-      // 没有 clip，CDP 会按整个 surface 出图（dpr 倍），scale 也就无从换算——
-      // 表现为「scale:0.5 反而产出 2 倍大的图」（2026-11-20 实测）。
-      clip = { x: 0, y: 0, width: tab.width, height: tab.height }
-      cropInfo = { clip, fallbackViewport: true }
-    }
+  } else if (vpOk) {
+    clip = { x: vp.scrollX, y: vp.scrollY, width: vp.width, height: vp.height }
+  } else if (tab.width > 0 && tab.height > 0) {
+    // 量不到视口（content script 还没就绪 / 刚 reload）时别放弃 clip：
+    // 没有 clip，CDP 会按整个 surface 出图（dpr 倍），scale 也就无从换算——
+    // 表现为「scale:0.5 反而产出 2 倍大的图」（2026-11-20 实测）。
+    clip = { x: 0, y: 0, width: tab.width, height: tab.height }
+    cropInfo = { clip, fallbackViewport: true }
   }
 
   // 主路：CDP。captureVisibleTab 在窗口被压住/GPU 回读失败时直接报错，
   // 而且必须把窗口抢到最前——2026-11-17 本机实测。
   try {
-    const shot = await cdp.captureRegion(tabId, { clip, scale: opts.scale, format: opts.format, quality: opts.quality })
+    const shot = await cdp.captureRegion(tabId, {
+      clip, scale: opts.scale, format: opts.format, quality: opts.quality,
+      // 视口裁剪不要 captureBeyondViewport：多出来的合成层会拼出重复页头/残影。
+      // 元素截图可能滚出视口，仍走 beyondViewport。
+      beyondViewport: Boolean(opts.selector),
+    })
     const mime = shot.format === 'jpeg' ? 'image/jpeg' : 'image/png'
     const raw = `data:${mime};base64,${shot.data}`
     // CDP 的 clip.scale 吃的是设备像素，同一台机器 dpr=1.5 时 scale:0.5 出来
     // 的实际是原尺寸的两倍——metadata 说 960x462、文件却是 1920x924。
-    // 显式给了 scale 就按「CSS 尺寸 × scale」重采样；没给就保持原生像素，
-    // 但宽高一律回真实值（文件名里的 WxH 因此永远可信）。
+    // unit:"css" 或显式 scale 时按「CSS 尺寸 × scale」重采样；否则保持原生像素。
     const wantScale = Number(opts.scale) > 0 ? Number(opts.scale) : 1
-    const wantFit = shot.clip && Math.abs(wantScale - 1) > 1e-6
-    const targetW = wantFit ? shot.clip.width * wantScale : null
-    const targetH = wantFit ? shot.clip.height * wantScale : null
+    const unit = opts.unit === 'css' ? 'css' : 'device'
+    const cssW = clip ? clip.width : null
+    const cssH = clip ? clip.height : null
+    let targetW = null
+    let targetH = null
+    if (cssW && cssH && (unit === 'css' || Math.abs(wantScale - 1) > 1e-6)) {
+      targetW = cssW * wantScale
+      targetH = cssH * wantScale
+    }
+    // 总是解码一次拿真实输出像素（fitShot 传 null 目标时只测尺寸、不重采样）
     const fit = await fitShot(raw, mime, opts.quality, targetW, targetH)
     const dataUrl = fit ? fit.dataUrl : raw
     const outW = fit ? fit.width : shot.width
@@ -822,7 +837,16 @@ async function capture(tabId, opts = {}) {
       title: tab.title,
       width: outW,
       height: outH,
+      pixelWidth: outW,
+      pixelHeight: outH,
+      cssWidth: cssW,
+      cssHeight: cssH,
+      dpr: vpOk ? vp.dpr : 1,
+      zoom: vpOk && vp.outerWidth ? Number((vp.width / vp.outerWidth).toFixed(4)) : 1,
+      pageZoom: vpOk && vp.outerWidth ? Number((vp.outerWidth / vp.width).toFixed(4)) : 1,
+      unit,
       resampled: fit ? fit.resized : false,
+      fallback: shot.fallback || null,
       crop: cropInfo ? { ...cropInfo, scale: wantScale, outWidth: outW, outHeight: outH } : null,
       via: 'cdp',
     }
@@ -845,7 +869,15 @@ async function capture(tabId, opts = {}) {
       if (out) { dataUrl = out.dataUrl; width = out.width; height = out.height }
     } catch { /* 裁不了就给原图 */ }
   }
-  return { ok: true, dataUrl, format: 'png', url: tab.url, title: tab.title, width, height, crop: cropInfo, via: 'captureVisibleTab' }
+  return {
+    ok: true, dataUrl, format: 'png', url: tab.url, title: tab.title,
+    width, height, pixelWidth: width, pixelHeight: height,
+    cssWidth: clip ? clip.width : null, cssHeight: clip ? clip.height : null,
+    dpr: vpOk ? vp.dpr : 1,
+    zoom: vpOk && vp.outerWidth ? Number((vp.width / vp.outerWidth).toFixed(4)) : 1,
+    pageZoom: vpOk && vp.outerWidth ? Number((vp.outerWidth / vp.width).toFixed(4)) : 1,
+    unit: 'device', crop: cropInfo, via: 'captureVisibleTab',
+  }
 }
 
 /** 用 OffscreenCanvas 裁/缩；SW 里可用，失败就原图返回。 */
@@ -1212,7 +1244,7 @@ export async function runCommand(cmd) {
       case 'query': {
         const { tab, via: v } = await loc(); via = v
         await waitTabReady(tab.id, Number(p.timeoutMs) || 12000)
-        const result = await exec(tab.id, 'inPageQuery', { selector: p.selector, limit: p.limit }, { timeoutMs: Number(p.timeoutMs) || 15000, frameId: p.frame })
+        const result = await exec(tab.id, 'inPageQuery', { selector: p.selector, text: p.text, exact: p.exact, visible: p.visible, limit: p.limit }, { timeoutMs: Number(p.timeoutMs) || 15000, frameId: p.frame })
         data = { ...result, tab: tabBrief(tab) }
         break
       }
@@ -1439,7 +1471,7 @@ export async function runCommand(cmd) {
           }
           break
         }
-        const result = await capture(tab.id, { selector: p.selector, clip: p.clip, scale: p.scale, format: p.format, quality: p.quality })
+        const result = await capture(tab.id, { selector: p.selector, clip: p.clip, scale: p.scale, unit: p.unit, format: p.format, quality: p.quality })
         data = { ...result, tab: tabBrief(tab) }
         break
       }
@@ -1898,6 +1930,19 @@ export async function runCommand(cmd) {
         break
       }
 
+      case 'zoom': {
+        const { tab, via: v } = await loc(); via = v
+        const value = Number(p.value)
+        if (!Number.isFinite(value) || value < 0.25 || value > 5) {
+          data = { ok: false, errorCode: 'BAD_ARGS', error: 'zoom 需要 value 0.25–5（1 = 100%）' }
+          break
+        }
+        await chrome.tabs.setZoom(tab.id, value)
+        const actual = await chrome.tabs.getZoom(tab.id)
+        data = { ok: true, zoom: actual, requested: value, tab: tabBrief(tab) }
+        break
+      }
+
       case 'emulate': {
         const { tab, via: v } = await loc(); via = v
         const out = await cdp.emulate(tab.id, p)
@@ -2023,9 +2068,25 @@ export async function runCommand(cmd) {
             // eslint-disable-next-line no-new-func
             ok = new Function('return 1 + 1')() === 2
           } catch (e) { err = String((e && e.message) || e) }
-          return { ok, error: err, href: location.href, title: document.title }
+          return {
+            ok, error: err, href: location.href, title: document.title,
+            innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+            outerWidth: window.outerWidth, outerHeight: window.outerHeight,
+            dpr: window.devicePixelRatio || 1,
+            vvScale: (window.visualViewport && window.visualViewport.scale) || 1,
+            scrollX: window.scrollX, scrollY: window.scrollY,
+          }
         }
         const main = await viaInject(tab.id, mainProbe, {}, 'MAIN', 8000, null)
+        if (main && main.ok !== false && main.ok) {
+          out.viewport = {
+            innerWidth: main.innerWidth, innerHeight: main.innerHeight,
+            outerWidth: main.outerWidth, outerHeight: main.outerHeight,
+            dpr: main.dpr, vvScale: main.vvScale,
+            // 页面缩放：outer/inner，100% 时约等于 1。Windows 显示缩放 + Chrome 页面缩放会叠加。
+            pageZoom: main.innerWidth && main.outerWidth ? Number((main.outerWidth / main.innerWidth).toFixed(4)) : 1,
+          }
+        }
         out.evalWorlds = {
           main: main && main.ok !== false ? (main.ok ? 'ok' : 'CSP_BLOCKED') : 'unavailable',
           mainDetail: main && main.ok !== false ? undefined : main,

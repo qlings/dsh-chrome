@@ -16,9 +16,12 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 ## 0. 每次开工：三件事
 
 1. `{"action":"status"}` —— 桥在不在、扩展版本、队列积压。
-2. `{"action":"diag"}` —— 这个标签能不能 eval、注入的是哪版 page.js（`cs.pageVersion`）。
+2. `{"action":"diag"}` —— 这个标签能不能 eval、注入的是哪版 page.js（`cs.pageVersion`），以及**视口/DPR/页面缩放**（1.27.0 起）。
 3. `{"action":"tabs"}` —— 目标页在哪个 tabId；后续写操作**都带 tabId**，别靠活动标签。
 4. 用户说「三个界面都打开了」而 `tabs` 只有一两个 → **那不是三个标签，是同一个壳页里的三个 iframe**，直接 `{"action":"frames"}`（§3）。
+
+`diag` 回执里有：`视口：1920×999 CSS · 外框 1440×870 · DPR 1.5 · 页面缩放 75%`。
+页面缩放不是 100% 时，截图文件像素会大于 CSS 尺寸、右下可能留黑边——先看这一行再截图，别拿文件去猜（§5.1）。
 
 版本错位：`pageVersion` < 扩展版本 → 让用户 F5；扩展版本旧 → 重载扩展（`chrome://extensions` 刷新箭头）。
 
@@ -58,6 +61,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 ## 1. 看页面：outline → rows → read
 
 - 要操作：先 `outline`（一行一个可交互元素，带 ref），用 `ref` 点/填，不猜 CSS。
+- 想按文字找元素：`{"action":"query","text":"间歇生产"}`（1.27.0 起支持 `text`/`exact`，只回“自己直接写着这段字”的可见元素，不再把 html/body/script 一起返回）。要读长正文仍用 `read`，要可交互元素仍用 `outline`——`query` 不是万能的。
 - 大表格：`{"action":"rows","in":"tbody tr","limit":20}` —— 一行一条 + 勾选态 + ref，比 outline 清楚。
 - 要正文：`read`；表格页加 `tables:"rows"`（一行一条记录，别让单元格铺满屏）。
 - 折叠菜单里的元素列不出来：按回执提示先点父菜单，或 `click text:"子菜单名"` 再 outline。
@@ -158,6 +162,36 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - **写进交付文档的图**：`clip` 到内容区（如 `{"x":0,"y":30,"width":1460,"height":430}`）+ `scale` 保持 1（默认就是 1，别缩到 0.5/0.6，进 Word 会糊）；
   截图前先点「刷新」并切到目标分类，避免截到无关行。
 
+### 5.1 截图尺寸 / 页面缩放 / 单位（1.27.0）
+
+回执现在会写清两套尺寸：
+
+```
+尺寸：CSS 1920×999 / 文件 3840×1998 px · 视口 DPR 1.5 · 页面缩放 75%
+```
+
+- **为什么文件比 CSS 大**：页面缩放 100% 时文件像素 ≈ CSS×DPR；缩放 75% 时 `Page.captureScreenshot` 仍按设备像素出图，页面却只画 `CSS×DPR`，右下会出现黑边。先看 `diag` 的“页面缩放”，不要拿文件尺寸反推 CSS。
+- **要固定 CSS 尺寸**：加 `unit:"css"`：
+  ```json
+  {"action":"screenshot","clip":{"x":0,"y":0,"width":1920,"height":999},"unit":"css"}
+  ```
+  输出就是 1920×999，不随 DPR/缩放变大；元素截图/局部裁剪同样适用。
+- **整屏截图**：不传 `clip` 就是当前视口；1.27.0 起默认 `captureBeyondViewport=false`，减少固定头/吸顶元素拼出来的“重复页头”。
+- **截图超时**：`CDP_TIMEOUT` 会自动退回“不跨视口”再试一次，回执写“已退回视口”；仍失败就等页面稳定/换新标签，别原样连发。
+- **页面缩放**：`{"action":"zoom","value":1}` 还原到 100%（`value` 0.25–5）；`emulate` 的 `width/height` 是缩放前尺寸，1.27.0 会回读 `innerWidth/innerHeight` 并尽量按 CSS 尺寸补偿，回执同时给“请求/实际”。
+- 偶发四宫格/重复页头：重拍一次；仍不行就 `clip` 收窄或用 `unit:"css"` 固定尺寸。
+
+### 5.2 同源静态页 / 本地 HTML 怎么测（1.26.0 踩坑）
+
+页面要调 MOM 的 `/api/...` 且要带登录态时，**不能直接 `file://` 打开，也不要用 `blob:`**：
+
+- `blob:` 页面 content script 不注入 → `read`/`eval` 报 `NO_CONTENT_SCRIPT`；页面内 `fetch('/api/...')` 会被当跨域 → `Failed to fetch`。`open` 现在会直接给这个警告。
+- 可靠做法：在**同源 MOM 页面**（如 `/bi/html/design.html`）里 `document.open(); document.write(html); document.close();`。同源、token 在 localStorage、接口可用。
+- 不要只清 `document.body.innerHTML`：Vue 壳页会重新渲染，iframe 方案也容易被它覆盖；直接换整个 document 最稳。
+- 多文件页面先打包成单文件（内联 css/js），否则 `document.write` 后的相对 `css/app.css` 会按宿主页 URL 解析，404。
+- 页面里的 `history.replaceState` 要保留 `ModuleCode`（只改 `batch/tab`），否则门户菜单/权限可能丢参数。
+- 测完关掉测试标签；`blob:` 的 URL 在创建页关闭后失效。
+
 ## 6. Vue 页面：读状态、调方法
 
 ```json
@@ -198,6 +232,9 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | `PAGE_BUSY` | 注入没抢到主线程。**扩展已自动等 400ms 重试过一次**（1.24.0），仍报就等 1~2 秒再说。注意：**报这个错不代表没执行**——上一次投递可能已经在页面里跑起来了（尤其是会写 localStorage/接口的 eval）；先查结果，别原样连着重发 |
 | `PAGE_SCRIPT_TIMEOUT` | 先看状态，别重放写操作；等看门狗收场再 reload |
 | `COMMAND_TIMEOUT` / `COMMAND_WATCHDOG` | 写操作可能已生效，先 read 确认 |
+| `CDP_TIMEOUT`（截图） | 1.27.0 起自动退回“不跨视口”再试一次，回执写“已退回视口”；仍超时就等页面稳定/换新标签，别原样连发 |
+| `NO_CONTENT_SCRIPT`（blob/file 页） | `blob:` 不注入 content script；改在同源页 `document.open/write/close` 载入，或只用 screenshot |
+| `Failed to fetch`（blob 页内 fetch） | blob 页面的 API 请求视为跨域；别在 blob 页里取数，回同源页做 |
 | `EXT_OFFLINE` | 多为 MV3 SW 被回收：点扩展「重连」或刷新任一标签 |
 | `REF_STALE` | 重新 outline 拿新 ref |
 | `FRAME_STALE` | frameId 已作废（iframe 跳转过）：重新 `frames`，别怀疑 CSP |
@@ -228,7 +265,9 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 1.25.1 的改动（发版后现场验证 findKey 抓到的老 bug）：`lib/extra.js` 的 `vue` 补 `frame: params.frame`——以前 `vue` 从不把 frame 传下去（`sourceSearch` 传了、`vue` 漏了），门户里等于永远在看壳页；找不到组件 / `findKey` 未命中时也会提示「业务页在 iframe，先 frames」。→ **重启 DSH**；版本号抬了，顺手重载扩展 + 页面 F5。
 - 1.26.0 的改动（一次「关联指标单选框勾不上」的排查带出来的九件事）：
   `lib/extra.js`（**`vue` 支持多 Vue 应用**：枚举所有 `__vue_app__` 根、`scope:"all"/"current"`、`root`、`maxNodes`、回执写「几个应用/看的是哪个/遍历了多少」；`findKey`/`name` 跨应用搜；`networkLog` 空结果提示「弹窗早于探针打开，重开复现」；`sourceSearch` 默认扫 80 个脚本、上限 200）+ `lib/actions.js`（`eval` 结果超 6000 字时提示加 `saveTo`）+ `lib/index.js`（schema 加 `scope`/`root`/`maxNodes`）+ `page.js`（`check` 失败时识别「单选表格：框只回显、行选中才生效」并提示查 rowKey；`outline` 不再因 `opacity:0` 跳过 Element 的 radio/checkbox，表格里的单选按行文本命名）+ 文档（SKILL 的 saveTo 路径基准、单选表格、多应用；`references/vue-call.md`、`references/tables-dialogs.md`）→ 扩展重载 + 页面 F5 + 重启 DSH。
-- 判据：`diag` 里 `cs.pageVersion` 应为 `1.26.0`；`status` 里扩展版本 `1.26.0`。
+- 1.27.0 的改动（一次「MOM 批次追溯页面截图黑边」的复盘）：
+  `executor.js`（`capture` 回读 `inPageViewport`，回执字段加 `cssWidth/cssHeight/pixelWidth/pixelHeight/dpr/pageZoom/unit`；`unit:"css"` 按 CSS 尺寸输出；视口截图 `captureBeyondViewport=false`；`diag` 加视口/DPR/缩放、新增 `zoom` 动作）+ `cdp.js`（`captureRegion` 超时退回不跨视口再试一次；`emulate` 回读实际视口并按页面缩放补偿 CSS 尺寸）+ `page.js`（`inPageQuery` 支持 `text`/`exact`，只回直接持有文本的可见元素；`inPageViewport` 加 outerWidth/visualViewport）+ `lib/actions.js`（截图回执用 PNG/JPEG 头读真实像素并给黑边警告；`diag` 打印视口；`query` 透传 text；`open/navigate` 对 blob/file 预警）+ `lib/extra.js`（`emulate` 打印请求/实际、新增 `zoom`）+ `lib/index.js`（schema 加 `unit`/`zoom`）+ 文档（§5.1 截图尺寸/缩放、§5.2 同源静态页测试、错误码补截图/ blob）→ 扩展重载 + 页面 F5 + 重启 DSH。
+- 判据：`diag` 里 `cs.pageVersion` 应为 `1.27.0`；`status` 里扩展版本 `1.27.0`。
 
 ## 10. 安全
 

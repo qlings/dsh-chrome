@@ -2,6 +2,25 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.27.0 改了什么（一次「MOM 批次追溯页面截图黑边」的复盘）
+
+任务：给间歇生产做一套批次追溯 HTML 页面，验收要 1920 宽的截图。业务 SQL 很快写完，时间全花在**截图尺寸对不上**和**测试页打不开**：
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| 截图尺寸不透明 | `clip 1920×1080` 出图 3840×2160，页面只画 2880×1620，右下 25% 黑边；回执只写“大小 981KB”，`detail.width` 仍报 1920 | 截图回执写「CSS 1920×999 / 文件 3840×1998 px · DPR · 页面缩放」；`detail` 同时给 `pixelWidth/pixelHeight/cssWidth/cssHeight/dpr/pageZoom`；文件像素与 CSS 差 >2px 时给黑边警告 |
+| 页面缩放叠加 | Windows 显示缩放 + Chrome 页面缩放 75%，`innerWidth=1920 / outerWidth=1440`；`Page.captureScreenshot` 按设备像素出图，paint 按缩放 | 新增 `unit:"css"`：按 clip 的 CSS 尺寸输出；`diag` 打印视口/外框/DPR/页面缩放，缩放≠100% 时提示 |
+| `emulate` 假成功 | 报“custom 1920×1080 @1x”，实际 `innerWidth=2560, innerHeight=1440, dpr=0.75`（override 宽高是缩放前数值） | `emulate` 回读 `innerWidth/innerHeight/dpr`，按页面缩放补偿 CSS 尺寸；回执写“请求/实际”；新增 `zoom` 动作改浏览器页面缩放 |
+| `query text` 被静默忽略 | `query text:"间歇生产"` 返回 613 个匹配，含 `html/head/script`（`inPageQuery` 只收 selector，默认 `*` 扫全页） | `query` 支持 `text`/`exact`，只回“自己直接写着这段字”的可见元素；排除 script/style/head；文字被拆到子节点时取最深一层 |
+| 截图超时/重复页头 | 页面重渲染时 `Page.captureScreenshot` 20 秒不回；一次底部拼出重复页头 | `captureRegion` 超时自动退回“不跨视口”再试一次；视口截图默认 `captureBeyondViewport=false`，减少合成层拼接残影 |
+| `blob:` 测试页不可用 | `read` 报 `NO_CONTENT_SCRIPT`，页面内 `fetch('/api/...')` 报 `Failed to fetch`，只能截图 | `open`/`navigate` 对 `blob:`/`file:` 直接预警；SKILL 补「同源页 `document.open/write/close`」配方与 Vue 重渲染注意 |
+| 交付图要固定 CSS 尺寸 | 只能拿 3840 图再手工裁/缩 | `screenshot unit:"css"` 直接出 CSS 像素；元素截图/局部裁剪同样支持 |
+
+自测：`tests/page.test.mjs` 新增 `inPageQuery(text/exact/script 排除)`；`tests/extra.test.mjs` 补 emulate 实际视口/尺寸不一致/zoom；`tests/cdp.test.mjs` 补视口截图 `captureBeyondViewport=false`。全部 16 个测试文件通过。
+
+> 升级注意：`extension/page.js`、`extension/executor.js`、`extension/cdp.js`、`lib/actions.js`、`lib/extra.js`、`lib/index.js` 都有改动 →
+> **重载扩展 + 目标页 F5 + 重启 DSH**。判据：`diag` 的 `cs.pageVersion` 与 `status` 的扩展版本都是 `1.27.0`。
+
 ## 1.26.0 改了什么（「关联指标单选框勾不上」的排查：一半时间花在拿不到弹窗里的组件）
 
 任务：MOM「绩效指标配置 → 新增 → 关联指标」里，弹窗表格的单选框怎么点都不勾。

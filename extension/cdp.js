@@ -1001,7 +1001,9 @@ export async function captureRegion(tabId, opts = {}) {
   await ensure(tabId, { domains: ['Page'] })
   try { await send(tabId, 'Page.bringToFront', {}, { timeoutMs: 5000 }) } catch { /* 照截 */ }
   const format = opts.format === 'jpeg' ? 'jpeg' : 'png'
-  const params = { format, fromSurface: true, captureBeyondViewport: true }
+  // 视口截图默认不跨视口：captureBeyondViewport 会把合成层一起拼进来，
+  // 页面有固定头/吸顶元素时容易拼出「重复页头」的残影（2026-12-02 实测）。
+  const params = { format, fromSurface: true, captureBeyondViewport: opts.beyondViewport === true }
   if (format === 'jpeg' && opts.quality) params.quality = Math.max(1, Math.min(100, Number(opts.quality)))
   if (opts.clip) {
     params.clip = {
@@ -1012,7 +1014,20 @@ export async function captureRegion(tabId, opts = {}) {
       scale: Math.max(0.05, Math.min(3, Number(opts.scale) || 1)),
     }
   }
-  const result = await send(tabId, 'Page.captureScreenshot', params, { timeoutMs: CFG.screenshotTimeoutMs })
+  let result
+  let fallback = null
+  try {
+    result = await send(tabId, 'Page.captureScreenshot', params, { timeoutMs: CFG.screenshotTimeoutMs })
+  } catch (error) {
+    // 视口截图偶发卡住（页面在反复重渲染/合成层卡住）：退回不跨视口再试一次。
+    // 整页截图有 captureFullScreenshot 的兜底，这里只兜 captureRegion。
+    if (error && error.errorCode === 'CDP_TIMEOUT') {
+      result = await send(tabId, 'Page.captureScreenshot', { ...params, captureBeyondViewport: false }, { timeoutMs: CFG.screenshotTimeoutMs })
+      fallback = 'viewport'
+    } else {
+      throw error
+    }
+  }
   return {
     ok: true,
     data: result.data,
@@ -1020,6 +1035,7 @@ export async function captureRegion(tabId, opts = {}) {
     clip: params.clip || null,
     width: params.clip ? Math.round(params.clip.width * params.clip.scale) : null,
     height: params.clip ? Math.round(params.clip.height * params.clip.scale) : null,
+    fallback,
   }
 }
 
@@ -1099,15 +1115,30 @@ const NETWORK_PRESETS = {
 
 export async function emulate(tabId, opts = {}) {
   // Emulation 域没有 enable 方法，别往 domains 里塞
-  await ensure(tabId, { domains: ['Page', 'Network'] })
+  await ensure(tabId, { domains: ['Page', 'Network', 'Runtime'] })
   const applied = {}
+
+  /* 读回真实的 CSS 视口。Chrome 的 setDeviceMetricsOverride 宽高是「页面缩放前」的尺寸：
+     页面缩放 75% 时传 1920×1080，实际 innerWidth 是 2560×1440（2026-12-02 实测）。
+     只报 applied 不报 actual，就是假成功；这里统一回读，并按页面缩放做一次换算。 */
+  const readViewport = async () => {
+    try {
+      const r = await send(tabId, 'Runtime.evaluate', {
+        expression: '(()=>({innerWidth:innerWidth,innerHeight:innerHeight,outerWidth:outerWidth,outerHeight:outerHeight,dpr:devicePixelRatio||1,vvScale:(visualViewport&&visualViewport.scale)||1}))()',
+        returnByValue: true,
+      }, { timeoutMs: 4000 })
+      const v = r && r.result && r.result.value
+      return v && typeof v === 'object' ? v : null
+    } catch { return null }
+  }
+  const applyMetrics = async (preset) => send(tabId, 'Emulation.setDeviceMetricsOverride', preset)
 
   const device = opts.device ? String(opts.device).toLowerCase() : ''
   if (device === 'reset') {
     await send(tabId, 'Emulation.clearDeviceMetricsOverride')
     applied.device = 'reset'
   } else if (device) {
-    const preset = device === 'mobile'
+    let preset = device === 'mobile'
       ? { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }
       : device === 'desktop'
         ? { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }
@@ -1117,8 +1148,42 @@ export async function emulate(tabId, opts = {}) {
           deviceScaleFactor: Number(opts.deviceScaleFactor) || 1,
           mobile: opts.mobile !== false,
         }
-    await send(tabId, 'Emulation.setDeviceMetricsOverride', preset)
+    await applyMetrics(preset)
+    let actual = await readViewport()
+    // 只有自定义尺寸和 desktop 预设做「CSS 尺寸」补偿；mobile 预设保持 Chrome 原生行为。
+    const wantW = Number(opts.width) || (device === 'desktop' ? 1440 : 0)
+    const wantH = Number(opts.height) || (device === 'desktop' ? 900 : 0)
+    if ((device === 'custom' || device === 'desktop') && wantW > 0 && wantH > 0) {
+      applied.requested = {
+        width: wantW, height: wantH,
+        deviceScaleFactor: Number(opts.deviceScaleFactor) || (device === 'desktop' ? 1 : preset.deviceScaleFactor),
+      }
+    }
+    if ((device === 'custom' || device === 'desktop') && wantW > 0 && wantH > 0) {
+      for (let i = 0; i < 2; i++) {
+        if (!actual || !actual.innerWidth || !actual.outerWidth) break
+        if (Math.abs(actual.innerWidth - wantW) <= 1 && Math.abs(actual.innerHeight - wantH) <= 1) break
+        const pageZoom = actual.outerWidth / actual.innerWidth
+        if (!(pageZoom > 0.2 && pageZoom < 5)) break
+        const dsf = Number(opts.deviceScaleFactor) || (device === 'desktop' ? 1 : preset.deviceScaleFactor)
+        preset = {
+          width: Math.max(1, Math.round(wantW * pageZoom)),
+          height: Math.max(1, Math.round(wantH * pageZoom)),
+          deviceScaleFactor: Math.max(0.1, Number((dsf / pageZoom).toFixed(4))),
+          mobile: preset.mobile,
+        }
+        await applyMetrics(preset)
+        actual = await readViewport()
+        applied.retry = (applied.retry || 0) + 1
+      }
+    }
     applied.device = { name: device, ...preset }
+    if (actual) {
+      applied.actual = actual
+      applied.pageZoom = actual.innerWidth && actual.outerWidth
+        ? Number((actual.outerWidth / actual.innerWidth).toFixed(4))
+        : 1
+    }
   }
 
   const network = opts.network ? String(opts.network).toLowerCase() : ''
