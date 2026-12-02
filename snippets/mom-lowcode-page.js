@@ -10,10 +10,19 @@
  *   - 不调 createfilepage（发布）、不写 sm_systemresourcedtl / sm_rolesyspower。
  *
  * 说明：页面 F5 后 window.__lc 会丢，重跑一次 snippet 即可恢复。
+ *
+ * 与《MOM低代码_AI页面生成说明》对齐的几条：
+ *   - 字符串类型保持字符串：pageSizes / dataMapping / parse / $FNX: 不要改成数组/对象/裸函数；
+ *   - searchFields 有两份：dynamicConfig.searchFields（设计器配置）与 props.searchFields（运行时）；
+ *     本项目实测两处写同一份可用，示例页面里 props.searchFields 为空；
+ *   - fcDialog 初始态 value=false / display=false / props.modelValue=false / props.value=false；
+ *   - 事件同时写 eventConfig.events 与 handlers.click（语义一致，结构可精简）。
  */
 (() => {
   const T = () => localStorage.getItem('m5_token') || ''
   const TY = () => localStorage.getItem('m5_tokenType') || 'Bearer'
+  let __seq = 0
+  const uid = (prefix) => (prefix || 'F') + Date.now().toString(36) + '_' + (++__seq)
   const H = () => ({
     authorization: TY() + ' ' + T(),
     'content-type': 'application/json',
@@ -60,7 +69,7 @@
     const opts = o || {}
     const search = (opts.search || []).map(([label, field]) => ({ label, field, type: 'string', customOptions: [] }))
     return {
-      type: 'MomTableExtended', field: opts.field || ('F_tbl_' + Date.now()), name: 'ref_' + (opts.field || 'tbl'),
+      type: 'MomTableExtended', field: opts.field || uid('F_tbl_'), name: 'ref_' + (opts.field || uid('tbl_')),
       style: { width: '100%', height: (opts.height || 620) + 'px' },
       value: { tableData: [], columns: [] },
       props: {
@@ -90,7 +99,7 @@
   }
 
   const tabs = (items, props) => ({
-    type: 'elTabs', field: 'F_tabs_' + Date.now(), props: Object.assign({ type: 'border-card' }, props || {}),
+    type: 'elTabs', field: uid('F_tabs_'), props: Object.assign({ type: 'border-card' }, props || {}),
     children: (items || []).map((it) => ({ type: 'elTabPane', props: { label: it.label }, children: it.children || [] })),
   })
 
@@ -107,6 +116,9 @@
       props: {
         title: opts.title || '详情', formType: opts.formType || 'detail',
         modelCode: opts.modelCode || '', formApi: opts.formApi || '',
+        // 示例页面四个初始态都保留 false，不要因为“要显示弹窗”改成 true
+        modelValue: false, value: false,
+        defaultDataConfig: opts.defaultDataConfig || '',
         width: opts.width || '62%', fullscreen: false, disabled: false, modal: true, showFooter: true,
         autoCloseAfterSubmit: opts.autoClose !== false, closeOnClickModal: true, closeOnPressEscape: true,
         showClose: true, center: false, draggable: false, destroyOnClose: false,
