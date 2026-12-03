@@ -167,11 +167,24 @@
     return { ok: up && up.code === 0, id: page.id, preview: previewUrl(page), resp: up }
   }
 
-  window.__lc = { T, TY, post, q, pageByCode, previewUrl, col, hourCol, table, tabs, input, row, dialog, buttons, savePage }
+  /** 页面里所有 form-create 实例（含弹窗）的字段与 formData；排查弹窗回填/默认值用。 */
+  const fc = () => {
+    const out = []
+    document.querySelectorAll('form').forEach((f, i) => {
+      const api = f.__fc_api__
+      if (!api) return
+      let data = null
+      try { data = api.formData() } catch (e) { data = { error: String(e) } }
+      out.push({ index: i, keys: data && typeof data === 'object' ? Object.keys(data) : [], data })
+    })
+    return out
+  }
+
+  window.__lc = { T, TY, post, q, pageByCode, previewUrl, col, hourCol, table, tabs, input, row, dialog, buttons, savePage, fc }
   return {
     ok: true,
     helper: 'window.__lc',
-    methods: ['post', 'q', 'pageByCode', 'previewUrl', 'col', 'hourCol', 'table', 'tabs', 'input', 'row', 'dialog', 'buttons', 'savePage'],
+    methods: ['post', 'q', 'pageByCode', 'previewUrl', 'col', 'hourCol', 'table', 'tabs', 'input', 'row', 'dialog', 'buttons', 'savePage', 'fc'],
     note: '只保存 content_json 用于设计器预览；不发布、不写菜单/权限。用法：const p=await __lc.savePage({code,name,module,rule}); location.href=p.preview',
   }
 })()

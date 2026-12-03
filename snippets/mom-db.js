@@ -1,0 +1,83 @@
+/**
+ * mom-db.js — MOM BI 只读查询助手
+ *
+ * 用法（在已登录 MOM 的页面里跑一次片段）：
+ *   await __db.query("select count(*) as c from v_lim_process_cp")
+ *   await __db.count('v_lim_process_cp')          // 直接返回数字
+ *   await __db.distinct('v_lim_process_cp','insp_source_name')
+ *   await __db.one("select * from v_lim_process_cp limit 1")
+ *
+ * 只做查询（POST /api/v1/bi/querydata）。建视图/改数据请显式用 __db.query('create view ...')，
+ * 并自己确认影响与回滚；默认不重试写操作。
+ */
+(() => {
+  const T = () => localStorage.getItem('m5_token') || ''
+  const TY = () => localStorage.getItem('m5_tokenType') || 'Bearer'
+
+  const H = () => ({
+    'content-type': 'application/json',
+    language: 'zh-CN',
+    modulecode: '',
+    platform: 'pc',
+    authorization: TY() + ' ' + T(),
+  })
+
+  const sqlHint = (msg, sql) => {
+    const s = String(sql || '')
+    if (/42P01/.test(msg)) return msg + '（表/视图不存在：先确认名字，或先 create view）'
+    if (/42703/.test(msg)) return msg + '（列不存在：低代码视图要带 delete_flag 等系统列）'
+    if (/ERR_CONNECTION_RESET|Failed to fetch|ECONNRESET/.test(msg)) {
+      return msg + '（BI 网关重置：拆小语句；避免 information_schema、union all、<> \'\'、create or replace view、6KB+ 长 SQL）'
+    }
+    if (/400/.test(msg) && /deserial|JSON/i.test(msg)) return msg + '（请求体类型不对：低代码 updateforid 要数组 [row]）'
+    if (s.length > 6000) return msg + '（SQL 超过 6KB，建议拆成小视图）'
+    return msg
+  }
+
+  const guard = (sql) => {
+    const s = String(sql == null ? '' : sql).trim()
+    if (!s) throw new Error('SQL 为空')
+    const body = s.replace(/;\s*$/, '')
+    if (body.includes(';')) throw new Error('一次只允许一条语句（检测到分号）')
+    if (s.length > 6000) console.warn('[__db] SQL 超过 6KB，BI 网关可能重置；建议拆小')
+    if (/information_schema/i.test(s)) console.warn('[__db] information_schema 容易被重置；优先直接查目标视图')
+    if (/\bunion\s+all\b/i.test(s)) console.warn('[__db] union all 容易被重置；拆成多条查询')
+    if (/<>\s*''/.test(s)) console.warn("[__db] 空串比较 <> '' 容易触发重置；改用 length(col)=0")
+    return s
+  }
+
+  const query = async (sql) => {
+    const s = guard(sql)
+    const r = await fetch('/api/v1/bi/querydata', {
+      method: 'POST',
+      headers: H(),
+      body: JSON.stringify({ query: s, paramter: '' }),
+    })
+    const text = await r.text()
+    let obj = null
+    try { obj = JSON.parse(text) } catch (e) { /* 非 JSON */ }
+    if (!r.ok || !obj) {
+      throw new Error(sqlHint('BI 请求失败：HTTP ' + r.status + ' ' + String(text).slice(0, 300), s))
+    }
+    if (obj.code !== 0) throw new Error(sqlHint(String(obj.msg || 'BI 查询失败'), s))
+    return obj.data || []
+  }
+
+  const count = async (rel) => {
+    const rows = await query('select count(*) as c from ' + rel)
+    return rows && rows[0] ? rows[0].c : null
+  }
+
+  const distinct = async (rel, col) => {
+    const rows = await query('select distinct ' + col + ' as v from ' + rel)
+    return rows.map((x) => x.v)
+  }
+
+  const one = async (sql) => {
+    const rows = await query(sql)
+    return rows && rows.length ? rows[0] : null
+  }
+
+  window.__db = { query, count, distinct, one, guard }
+  return { ok: true, helper: 'window.__db', methods: ['query', 'count', 'distinct', 'one', 'guard'] }
+})()

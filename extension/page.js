@@ -16,7 +16,7 @@
 
   // 页面世界拿不到 chrome.runtime，版本只能手写；升级时与 manifest.json 的 version 同步。
   // 每次发布都跟着升：否则 diag 会一直提示「页面脚本是旧版，按 F5」。
-  const PAGE_VERSION = '1.29.0'
+  const PAGE_VERSION = '1.30.0'
 
   /* ------------------------------ 帧作用域 ------------------------------
    * 同源 iframe 在门户类页面里是常态（壳页 + 业务 iframe）：以前 read/click/
@@ -697,8 +697,25 @@
       if (o.text) {
         const needle = norm(o.text)
         const pool = qsa('button,a,[role="button"],input[type="submit"],input[type="button"],label,summary,li,div,span,td,th')
-        const textOf = (el) => norm(el.innerText || el.value || el.getAttribute('aria-label'))
-        const clipText = (el) => String(el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 30)
+        // 1.30.0：图标按钮常常只有 title / data-tooltip / svg <title>，innerText 为空。
+        // 只取 aria-label 会漏（2026-12-03 点「搜索」时 text 定位失败，outline 却能显示“搜索”）。
+        const labelledBy = (el) => {
+          const ids = String(el.getAttribute('aria-labelledby') || '').trim()
+          if (!ids) return ''
+          return ids.split(/\s+/).map((id) => { const n = document.getElementById(id); return n ? (n.innerText || n.textContent || '') : '' }).join(' ')
+        }
+        const svgTitle = (el) => {
+          const t = el.querySelector && el.querySelector('svg > title')
+          return t ? (t.textContent || '') : ''
+        }
+        const textOf = (el) => norm([
+          el.innerText, el.value, el.getAttribute('aria-label'),
+          el.getAttribute('title'), el.getAttribute('data-tooltip'),
+          labelledBy(el), svgTitle(el),
+        ].filter(Boolean).join(' '))
+        const clipText = (el) => String([
+          el.innerText, el.value, el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('data-tooltip'), svgTitle(el),
+        ].filter(Boolean).join(' ')).replace(/\s+/g, ' ').trim().slice(0, 30)
         let pool2
         if (o.exact === true) {
           pool2 = pool.filter((el) => textOf(el) === needle)

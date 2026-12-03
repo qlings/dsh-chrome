@@ -2,6 +2,24 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.30.0 改了什么（一次「低代码页面收尾」：默认页签、图标按钮、截图缩放）
+
+任务：MOM 低代码「检化验过程管理 + 标准时长维护」收尾——改单选、调弹窗排版、查默认页签、核对三 sheet 数据。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| `click text:"搜索"` 点不到图标按钮 | 按钮 innerText 为空，可读名在 aria-label/title/svg title；outline 显示“搜索”，click 却 NOT_FOUND | `text` 匹配补 `title`、`data-tooltip`、`aria-labelledby`、`svg > title` |
+| 设计器预览一直是旧规则 | 保存 `content_json` 后普通刷新仍可能吃缓存 | `reload` 的 `bypassCache` 在 schema 里显式暴露（执行层本来就支持） |
+| 80% 缩放 `unit:"css"` 仍补白/黑边 | 实测 1440 内容补到 1800 画布；`css` 只改输出尺寸，CDP 仍按缩放抓 | `unit:"auto"`/`"zoom100"` 改为**临时切 100% → 截图 → 恢复原缩放**，回执注明已恢复 |
+| 表格单选框在 outline 里看不到 | radio/checkbox 是 opacity:0，只能手点 DOM | 新增 `selectRow`：按 `rowText` 找行，点行内 radio/checkbox 并校验 |
+| 弹窗 formData 查不到 | 预览里 `__vueParentComponent` 被裁掉，只能靠发现 `__fc_api__` | 片段 `__lc.fc()` 扫描页面所有 form-create 实例，返回字段与 formData |
+| BI 查询每次手写 url/body/auth | `paramter` 容易拼错，body 要自己 JSON.stringify | `fetch` 新增 `bi:true`：自动 `POST /api/v1/bi/querydata`、`{query,paramter:""}`、取 `m5_token` |
+| 数据库操作经验散在会话里 | 每次重建 SQL 雷区/系统列/视图规范 | 新片段 `mom-db.js`（`__db.query/count/distinct/one`，RESET/42P01/42703 提示）+ 新 skill `mom-database-ops` |
+| 低代码坑（option.style 污染设计器、displayCondition 无 field 不生效、text 内容在 children） | 反复试错 | 写进 skill `mom-lowcode-page-preview` §9.2 + §11 |
+
+自测：`node --check` 全部修改文件通过；`node --test tests/*.test.mjs` 全过。
+升级注意：`extension/page.js`、`lib/actions.js`、`lib/extra.js`、`lib/index.js`、`snippets/mom-db.js`、`snippets/mom-lowcode-page.js`、`SKILL.md`、`CHANGELOG.md`；扩展改动需在 `chrome://extensions` 重载并 F5，宿主改动需重启 DSH。
+
 ## 1.29.0 改了什么（一次「MOM 低代码页面」任务：页面能建，工具链在拖后腿）
 
 任务：在 MOM v5 低代码里搭「检化验过程管理总览 + 标准时长维护」，只到设计器可预览。

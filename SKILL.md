@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.29.0）
+# chrome —— 接管本机 Chrome（v1.30.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -36,7 +36,8 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   - `mom-api.js` —— 同源后台取数底座：`__post2`（带 MOM 业务头的 POST）、`__probePage`（把页面装进隐藏 iframe，读 performance 拿到它**真实调了哪些接口**）、`__count2`（总数 + 最早创建时间）、`__pickListApi`。
   - `mom-menu-stats.js` —— 按菜单编码批量取数：`__menuData(code,title,link)`，以及分批续跑的 `localStorage.__all` + cursor 模式。
   - `mom-page-probe.js` —— 业务页体检：URL 参数 / `window.PAGECODE` / 实际调过的 `/api/v1/…` / 根组件 / **page.js 读不读 URL 参数**（`GetQueryString` 命中）。查「能不能靠地址带筛选」先跑它，省三次 fetch（1.25.0）。
-  - `mom-lowcode-page.js` —— MOM v5 低代码页面助手（1.29.0）：`__lc.savePage({code,name,module,rule})` 只保存草稿并返回**设计器预览地址**（不发布）；`__lc.table/tabs/dialog/hourCol/col/row/input/buttons` 生成表格/页签/弹层/红色超时列；`__lc.q(sql)` 只读取数。配合 skill `mom-lowcode-page-preview` 用。
+  - `mom-lowcode-page.js` —— MOM v5 低代码页面助手（1.30.0）：`__lc.savePage({code,name,module,rule})` 只保存草稿并返回**设计器预览地址**（不发布）；`__lc.table/tabs/dialog/hourCol/col/row/input/buttons` 生成表格/页签/弹层/红色超时列；`__lc.q(sql)` 只读取数；`__lc.fc()` 列出页面/弹窗的 form-create 字段与 formData。配合 skill `mom-lowcode-page-preview` 用。
+- `mom-db.js` —— MOM BI 只读查询助手（1.30.0）：`__db.query/count/distinct/one`，带连接重置、42P01、42703 的排查提示。配合 skill `mom-database-ops` 用。
   - `dms-api.js` / `nr-list.js` / `nr-export.js` —— MOM 指标管理、Node-RED 导流程。
 - 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
 
@@ -77,6 +78,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 |---|---|
 | 无状态元素 | `click` + `ref` / `selector` / `text`（同名多个给 `index` 或 `exact:true`） |
 | 有状态（勾选/开关） | `check`（幂等），`rowText`+`in`+`target`；先 `isChecked` 盘点 |
+| 选中表格某一行 | `selectRow`（`rowText:"批次号/行文字"`），自动点行内 radio/checkbox 并校验 |
 | 按行定位 | `rowText` + `rowMatch:"equals"`；命中多行可加 `index`（1.16.0 起支持） |
 | 禁用元素 | 1.16.0 起直接报 `ELEMENT_DISABLED`，不再假装点成功；确要硬点加 `force:true` |
 | 浮层/下拉 | 选择器加 `:not([style*="display: none"])`，或先筛可见元素再给 ref |
@@ -177,6 +179,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   {"action":"screenshot","clip":{"x":0,"y":0,"width":1920,"height":999},"unit":"css"}
   ```
   输出就是 1920×999，不随 DPR/缩放变大；元素截图/局部裁剪同样适用。
+- **缩放≠100% 又想画面完整**：用 `unit:"auto"`（缩放≠100% 时自动临时切 100% 截图，截完恢复原缩放）或 `unit:"zoom100"`（总是先切 100%）。1.30.0 起 auto 不再只是换 css 尺寸——实测 80% 时单换 css 仍会把 1440 内容补到 1800 画布。
 - **整屏截图**：不传 `clip` 就是当前视口；1.27.0 起默认 `captureBeyondViewport=false`，减少固定头/吸顶元素拼出来的“重复页头”。
 - **截图超时**：`CDP_TIMEOUT` 会自动退回“不跨视口”再试一次，回执写“已退回视口”；仍失败就等页面稳定/换新标签，别原样连发。
 - **页面缩放**：`{"action":"zoom","value":1}` 还原到 100%（`value` 0.25–5）；`emulate` 的 `width/height` 是缩放前尺寸，1.27.0 会回读 `innerWidth/innerHeight` 并尽量按 CSS 尺寸补偿，回执同时给“请求/实际”。
@@ -358,13 +361,15 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - `information_schema.columns` 偶发重置，查字段优先 `pg_class + pg_attribute`。
 - 被重置时**没有错误正文**；`fetch` 现在会对 `net::ERR_CONNECTION_RESET` 自动重试（GET 默认 1 次）并在回执里点明原因。
 
-### 12.3 本版新增参数
+### 12.3 本版新增参数（1.30.0）
 
-- `fetch`：`bodyFromFile`（请求体读文件）、`retry`（连接重置重试次数）。
-- `eval`：`codeFromFile`（脚本读文件）。
-- `emulate`：只传 `width/height` 自动按 `device:"custom"`。
-- `screenshot`：`unit:"auto"`（缩放≠100% 自动用 css 尺寸）。
-- `click`：单选表格点行文字没选中时，回执会提示改点行首 radio input。
+- `fetch`：`bi:true`（MOM BI 预设：POST `/api/v1/bi/querydata`、`{query,paramter:""}`、自动取 `m5_token`）；`query`/`sql` 传语句。
+- `screenshot`：`unit:"auto"`/`"zoom100"` 改为**临时切 100% → 截图 → 恢复原缩放**（解决 80% 下 `css` 仍补白）。
+- `reload`：`bypassCache:true` 硬刷新（schema 显式暴露；设计器预览读旧规则时用）。
+- `selectRow`：按 `rowText` 选行，自动点行内 radio/checkbox 并校验；`in`/`target` 可选。
+- `click`：`text` 匹配补 `title`、`data-tooltip`、`aria-labelledby`、`svg > title`（图标按钮）。
+- 片段 `mom-lowcode-page`：新增 `__lc.fc()`（列出所有 form-create 实例的字段与 formData）。
+- 新片段 `mom-db.js`：`__db.query/count/distinct/one`，带 RESET/42P01/42703 提示与长语句/多语句拦截。
 
 ### 12.4 维护约定
 
