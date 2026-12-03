@@ -311,7 +311,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 ### 10.1 高危与低频动作（先看再动手）
 
 - **分级**：只读（`read`/`outline`/`rows`/`networkLog`/`diag`/`status`）直接做；改页面（`click`/`type`/`select`/`check`/`scroll`）先确认目标；不可逆（`submit`/`login`/`replay`/`eval`/`evalMain`/`cdp`）先说清「要提交什么」，能 `dryRun`/`netBlock` 就先试，完成后用 `read`/`isChecked`/`networkLog` 回查。超时（`COMMAND_TIMEOUT`/`COMMAND_WATCHDOG`）后别重放写操作。
-- **`storage`**：默认只读；`op:set/remove/clear` 会改页面登录态和 token。先 `op:list` 看键，值不要贴进对话。
+- **`storage`**：默认只读；`op:set/remove/clear` 会改页面登录态和 token。先 `op:list` 看键，值不要贴进对话。**`storage` 不认 `frame`，永远落到当前活动标签**；多标签时必带 `tabId`，否则会读到别的标签的 localStorage（`authFrom` 取 `m5_token` 也跟随活动标签，报“令牌是空的”先查 `tabId`）。
 - **`cookies`**：默认不回值；`showValues:true` 只在确实需要时用，结果别落盘到共享目录。
 - **`upload`**：`files` 是本机绝对路径；先确认文件属于本次任务。`DSH_CHROME_UPLOAD_DIR` 设了就只传该目录。
 - **`cdp`**：任意协议透传，能改页面/网络/模拟环境；优先用专用动作，确需透传时一次只发一条、先只读方法。
