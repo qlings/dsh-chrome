@@ -244,7 +244,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | `EXT_OFFLINE` | 多为 MV3 SW 被回收：点扩展「重连」或刷新任一标签；1.28.0 起可以直接 `{"action":"rescue"}` 自动恢复（先叫醒，不行再硬救） |
 | `REF_STALE` | 重新 outline 拿新 ref |
 | `FRAME_STALE` | frameId 已作废（iframe 跳转过）：重新 `frames`，别怀疑 CSP |
-| `REPLAY_INCOMPLETE` | 抓到的请求体/URL 被截断，默认不重放：显式传完整 `body`/`url`，或 `dryRun:true` 只看不发 |
+| `REPLAY_INCOMPLETE` | 抓到的请求体/URL 被截断，默认不重放：显式传完整 `body`/`url`，`dryRun:true` 只看不发；或在页面设 `window.__dshProbeBodyLimit = 20000` 后重新复现一次 |
 | `TYPE_NOT_APPLIED` | 等元素稳定再填；React/Vue 受控输入用原生 setter |
 | 探针 id 拿到「同号但不同帧」的请求 | **不会报错，是静默取错**。看回执里的「帧：… · 探针 id f4:p4」：顶层是 `f0:pN`，iframe 里是 `f<frameId>:pN`；回执出现「⚠️ 同一个探针号在别的帧也有」就说明你抄错帧了，按候选里的 `f<帧号>:p<n>` 重查（1.25.0） |
 
