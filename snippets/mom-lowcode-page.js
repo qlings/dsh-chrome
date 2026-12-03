@@ -10,6 +10,8 @@
  *   - 不调 createfilepage（发布）、不写 sm_systemresourcedtl / sm_rolesyspower。
  *
  * 说明：页面 F5 后 window.__lc 会丢，重跑一次 snippet 即可恢复。
+ * 常用：__lc.search(模型, [{name,value,compare}]) 复现表格筛选；__lc.published(页面code) 比对“库里规则 vs 线上发布页”；
+ *       __lc.cols(页面code) 看各表列/搜索字段；__lc.q(sql) 只读取数。
  *
  * 维护（用户已授权）：每次完成低代码页面任务后，按 skill mom-lowcode-page-preview §13 自检；
  * 有新写法就更新本片段、同步到 ~/.dsh/chrome/snippets/，node --check 后在 dsh-chrome 仓库提交。
@@ -186,11 +188,105 @@
     return out
   }
 
-  window.__lc = { T, TY, post, q, pageByCode, previewUrl, col, hourCol, table, tabs, input, row, dialog, buttons, savePage, fc }
+  /** 直接复现表格筛选：conditions 传数组（{name,value,compare,character}）或现成 JSON 字符串。
+   *  用途：排查“筛选不生效/边界不对”。码表 CMP：0 等 / 1 模糊 / 2> / 3>= / 4< / 5<= / 6 in / 10 不等 / 12 日期区间 */
+  const CMP = { eq: 0, like: 1, gt: 2, gte: 3, lt: 4, lte: 5, in: 6, ne: 10, daterange: 12 }
+  const search = async (model, conditions, o) => {
+    const opts = o || {}
+    const cond = typeof conditions === 'string' ? conditions : JSON.stringify(conditions || [])
+    const r = await post('/api/v1/lowcode/lowcode_model/querydata', {
+      model_code: model, pageIndex: opts.pageIndex || 1, pageSize: opts.pageSize || 50,
+      orderSort: '[]', conditions: cond, ModuleCode: opts.module || '',
+    })
+    const d = r && r.data
+    return { ok: !!(r && r.code === 0), code: r && r.code, total: d && d.total, rows: (d && d.datas) || [], resp: r }
+  }
+
+  /** 从文本里按花括号配对截一段 JSON（跳过字符串内的括号） */
+  const sliceJson = (text, start) => {
+    let depth = 0, inStr = false, esc = false
+    for (let i = start; i < text.length; i++) {
+      const ch = text[i]
+      if (inStr) {
+        if (esc) esc = false
+        else if (ch === '\\') esc = true
+        else if (ch === '"') inStr = false
+        continue
+      }
+      if (ch === '"') inStr = true
+      else if (ch === '{') depth++
+      else if (ch === '}') { depth--; if (depth === 0) return text.slice(start, i + 1) }
+    }
+    return ''
+  }
+
+  /** 对比“库里 content_json”和“线上发布页内嵌规则”：判断发布没有、哪些列还没上 */
+  const published = async (code) => {
+    const page = await pageByCode(code)
+    const html = await (await fetch('/lowcode/display/pc/' + encodeURIComponent(code) + '.html?t=' + Date.now())).text()
+    // 注意：模板里还有 dataToJson(stringData) 之类的函数引用，必须找 `let stringData` 那一处
+    let at = html.indexOf('let stringData')
+    if (at < 0) at = html.indexOf('stringData =')
+    const brace = at >= 0 ? html.indexOf('{', at) : -1
+    if (brace < 0) return { ok: false, step: 'no-stringData', page }
+    const sd = JSON.parse(sliceJson(html, brace))
+    const pubRule = JSON.parse(sd.rule || '[]')
+    const dbRule = page ? JSON.parse(JSON.parse(page.content_json).rule || '[]') : []
+    const tableOf = (rs) => {
+      const out = []
+      const walk = (arr) => {
+        arr.forEach((r) => {
+          if (r.type === 'MomTableExtended') out.push(r)
+          if ((r.children || []).length) walk(r.children)
+          if (r.props && r.props.rule) walk(r.props.rule)
+        })
+      }
+      walk(rs)
+      return out
+    }
+    const mapProps = (rs) => {
+      const m = {}
+      tableOf(rs).forEach((t) => { m[t.field] = (t.props.dynamicConfig.columns || []).map((c) => c.prop) })
+      return m
+    }
+    const a = mapProps(dbRule), b = mapProps(pubRule), notPublished = {}
+    Object.keys(a).forEach((f) => {
+      const miss = a[f].filter((p) => (b[f] || []).indexOf(p) < 0)
+      if (miss.length) notPublished[f] = miss
+    })
+    return { ok: true, code, tablesDb: Object.keys(a), tablesPub: Object.keys(b), notPublished, same: Object.keys(notPublished).length === 0, page }
+  }
+
+  /** 页面各表格的列 / 搜索字段一览（含 modelCode、更新时间） */
+  const cols = async (code) => {
+    const page = await pageByCode(code)
+    if (!page) return { ok: false, step: 'no-page' }
+    const rule = JSON.parse(JSON.parse(page.content_json).rule || '[]')
+    const out = []
+    const walk = (arr) => {
+      arr.forEach((r) => {
+        if (r.type === 'MomTableExtended') {
+          const dc = (r.props && r.props.dynamicConfig) || {}
+          out.push({
+            field: r.field,
+            model: r.effect && r.effect.fetch && r.effect.fetch.modelCode,
+            columns: (dc.columns || []).map((c) => ({ prop: c.prop, label: c.label, width: c.width })),
+            search: (dc.searchFields || []).map((s) => ({ field: s.field, type: s.type, label: s.label })),
+          })
+        }
+        if ((r.children || []).length) walk(r.children)
+        if (r.props && r.props.rule) walk(r.props.rule)
+      })
+    }
+    walk(rule)
+    return { ok: true, id: page.id, updateTime: page.update_time, tables: out }
+  }
+
+  window.__lc = { T, TY, post, q, pageByCode, previewUrl, col, hourCol, table, tabs, input, row, dialog, buttons, savePage, fc, CMP, search, published, cols }
   return {
     ok: true,
     helper: 'window.__lc',
-    methods: ['post', 'q', 'pageByCode', 'previewUrl', 'col', 'hourCol', 'table', 'tabs', 'input', 'row', 'dialog', 'buttons', 'savePage', 'fc'],
+    methods: ['post', 'q', 'pageByCode', 'previewUrl', 'col', 'hourCol', 'table', 'tabs', 'input', 'row', 'dialog', 'buttons', 'savePage', 'fc', 'search', 'published', 'cols'],
     note: '只保存 content_json 用于设计器预览；不发布、不写菜单/权限。用法：const p=await __lc.savePage({code,name,module,rule}); location.href=p.preview',
   }
 })()
