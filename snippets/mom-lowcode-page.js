@@ -170,13 +170,19 @@
   /** 页面里所有 form-create 实例（含弹窗）的字段与 formData；排查弹窗回填/默认值用。 */
   const fc = () => {
     const out = []
-    document.querySelectorAll('form').forEach((f, i) => {
-      const api = f.__fc_api__
-      if (!api) return
+    const seen = new Set()
+    const push = (api, source, index) => {
+      if (!api || seen.has(api)) return
+      seen.add(api)
       let data = null
       try { data = api.formData() } catch (e) { data = { error: String(e) } }
-      out.push({ index: i, keys: data && typeof data === 'object' ? Object.keys(data) : [], data })
-    })
+      out.push({ source, index, keys: data && typeof data === 'object' ? Object.keys(data) : [], data })
+    }
+    document.querySelectorAll('form').forEach((f, i) => { push(f.__fc_api__, 'form', i) })
+    // 发布页的 __fc_api__ 不一定挂出来，退回 Vue 根上的 form-create api
+    const app = document.querySelector('#app') && document.querySelector('#app').__vue_app__
+    const proxy = app && app._instance && app._instance.proxy
+    push(proxy && proxy.api, 'app', 0)
     return out
   }
 
