@@ -142,6 +142,39 @@ ifr.remove()
 - 先验证「接口层能不能精确命中」比改页面快：直接 `fetch` 列表接口，条件写 `name=code, compare=1`（包含），
   回 `total:1` 就说明只差「页面读参数」这一步（工艺事件页：`POST /api/v1/bsm/WorkOrderAbnormalRecord/query`）。
 
+## 5.3 保存按钮落到哪张表：反查配方
+
+「这个按钮存到哪张表」不要猜表名，按五步走，一般 6~8 次调用能定：
+
+| 步 | 动作 | 要点 |
+|---|---|---|
+| 1 | `networkLog` + `unique:true` 找保存接口 | 找 **POST** 且行尾带 `⚑ moduleCode=...` 的那条；`×N` 就代表点了 N 次 |
+| 2 | `networkDetail` 拿请求体 | 探针默认只留前 1200 字（`postDataTruncated`，原长看 `postDataLength`）；抓之前可设 `window.__dshProbeBodyLimit = 20000` |
+| 3 | `pg_tables like` 列候选表 | 一条语句一个 `like`；`where a like .. or b like ..` 会 **502**，拆开查 |
+| 4 | `pg_description` 查中文字段注释 | 用注释和请求体字段一一对上，比 `select * limit 1` 靠字段名猜语义可靠 |
+| 5 | 「已保存 / 未保存」两条同源数据对比 | 只看保存后才出现的值，才能排除「生成工单时就已经写了」的字段 |
+
+第 4 步的 SQL（按 `relname` 等值 join，实测可用；`pg_class ... like` 那种全表扫描才容易被网关重置）：
+
+```sql
+select a.attname, d.description
+from pg_description d
+join pg_class c on c.oid = d.objoid
+join pg_attribute a on a.attrelid = c.oid and a.attnum = d.objsubid
+where c.relname = 'bsm_work_order_activity'
+and d.description is not null
+```
+
+**实测案例：生产工单「工单确认」**（`product-manufacture-order.html`，ModuleCode `BSM_productManufactureOrder`）
+
+- 接口：`POST /api/v1/bsm/proWorkOrder/confirm`，body = 表头字段 + `activityDTOList`（投掺料）+ `paramDTOList`（参数）+ `outputActivityList`（产出）。
+- 落两张表：
+  - `bsm_product_work_order`：`confirm`（注释「确认状态，1-已确认，2-未确认」）、`batch_num`、`plan_num`；
+  - `bsm_work_order_activity`：`feeding_quantity`(投料量)、`unit_name`、`warehouse_location_id/name`(库位)、`storage_tag`、`replace_flag/replace_material_code/replace_quantity`(替代料)、`double_confirmation_identifier`(二次确认)、`review_identifier`(复核)；
+  - 参数页签有数据时还写 `bsm_work_order_activity_param_config.set_value`（该单参数页签是「暂无数据」，未写入）。
+- 证据：确认后 `confirm` 从 2 变 1；同工艺方案、未确认的另一批次 `warehouse_location_id` 全为 null，已确认批次是「生产线边库库位」；投料量 0.5→0.3 也是确认时被改的。
+- 两个坑：`bsm_work_order_activity` **没有** `create_time/update_time/delete_flag`，查不了「何时确认」；它也没有 `work_order_id`，只能按 `batch_num` 关联，而 `bsm_product_work_order` 同 `batch_num` 可能有 `delete_flag='1'` 的历史行，join 会翻倍。
+
 ## 6. 常见错误对照
 
 | 现象 | 原因 | 处理 |
