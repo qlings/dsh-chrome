@@ -140,6 +140,8 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 生产只读排查：`netBlock` 只登记不发（`dryRun:true` 拦所有写请求），完事 `op:"off"`。
 - 噪声过滤（MOM 门户实测够用）：`ignore:"i18n|weather|UnhandledMsgCount|heartbeat|unReadCount|\\.js\\?|\\.css|favicon"`。
 
+- **查前端怎么拼参数、怎么格式化**：用 `sourceSearch` 搜关键常量（如 `compare:12`、`value-format`、`compare=`），比翻文档快；低代码日期搜索的协议（`daterange` → `compare:12` + `["YYYY-MM-DD","YYYY-MM-DD"]`）就是这么定位的。
+
 ### 4.1 接口取证：五步，别边猜边试
 
 1. `networkLog`（`unique:true`）确认接口清单和 `moduleCode`/`X-*` 头。
