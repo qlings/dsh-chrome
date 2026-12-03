@@ -52,19 +52,6 @@
     '&id=' + encodeURIComponent(p.id) +
     '&type=view&page_type=' + encodeURIComponent(p.page_type || 1)
 
-  /** 撑满屏幕：页签/表单/表格在 flex 容器里默认按内容收缩，缩放后右侧/底部会留白。 */
-  const FIT_CSS = `html,body{margin:0!important;padding:0!important;height:100%!important;overflow:hidden!important}
-#app{height:100%!important}
-#app .el-form{height:100%!important}
-#app .fc-form-row,#app .fc-form-col,#app .el-form-item,#app .el-form-item__content{height:100%!important}
-.el-tabs{width:100%!important;height:100%!important;display:flex!important;flex-direction:column!important}
-.el-tabs__content{flex:1 1 auto!important;min-height:0!important;height:auto!important;overflow:hidden!important}
-.el-tab-pane{height:100%!important;overflow:hidden!important}
-.editable-table{height:100%!important;min-height:0!important;display:flex!important;flex-direction:column!important}
-.editable-table>.table-container{flex:1 1 auto!important;min-height:0!important;height:auto!important}
-.editable-table .el-table{height:100%!important}
-.el-table__body-wrapper{overflow-y:auto!important}`
-
   const col = (label, prop, width, extra) => Object.assign({
     label, prop, displayMode: 'text', isButton: false, hasAction: false,
     actionType: '', actionConfig: '', buttonColorConditions: [],
@@ -157,8 +144,6 @@
   const savePage = async (o) => {
     const opts = o || {}
     const option = Object.assign({ form: { inline: false, labelWidth: '110px' }, resetBtn: { show: false }, submitBtn: { show: false } }, opts.option || {})
-    // 默认注入撑满屏幕的全局样式；需要原样时传 fit:false
-    if (option.style == null && opts.fit !== false) option.style = FIT_CSS
     const content = {
       option: JSON.stringify(option),
       rule: JSON.stringify(opts.rule || []),
@@ -179,11 +164,11 @@
     return { ok: up && up.code === 0, id: page.id, preview: previewUrl(page), resp: up }
   }
 
-  window.__lc = { T, TY, post, q, pageByCode, previewUrl, col, hourCol, table, tabs, input, row, dialog, buttons, savePage, FIT_CSS }
+  window.__lc = { T, TY, post, q, pageByCode, previewUrl, col, hourCol, table, tabs, input, row, dialog, buttons, savePage }
   return {
     ok: true,
     helper: 'window.__lc',
-    methods: ['post', 'q', 'pageByCode', 'previewUrl', 'col', 'hourCol', 'table', 'tabs', 'input', 'row', 'dialog', 'buttons', 'savePage', 'FIT_CSS'],
+    methods: ['post', 'q', 'pageByCode', 'previewUrl', 'col', 'hourCol', 'table', 'tabs', 'input', 'row', 'dialog', 'buttons', 'savePage'],
     note: '只保存 content_json 用于设计器预览；不发布、不写菜单/权限。用法：const p=await __lc.savePage({code,name,module,rule}); location.href=p.preview',
   }
 })()
