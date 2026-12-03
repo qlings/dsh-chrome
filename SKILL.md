@@ -365,3 +365,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - `emulate`：只传 `width/height` 自动按 `device:"custom"`。
 - `screenshot`：`unit:"auto"`（缩放≠100% 自动用 css 尺寸）。
 - `click`：单选表格点行文字没选中时，回执会提示改点行首 radio input。
+
+### 12.4 维护约定
+
+做完低代码页面任务后，按 skill `mom-lowcode-page-preview` §13 自检：有新写法就更新该 skill，并同步 `snippets/mom-lowcode-page.js`（改包内文件 + 覆盖 `~/.dsh/chrome/snippets/` 副本 + `node --check` + 提交 dsh-chrome 仓库）。只沉淀可复用结论，不写凭据和一次性业务数据。

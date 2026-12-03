@@ -11,6 +11,9 @@
  *
  * 说明：页面 F5 后 window.__lc 会丢，重跑一次 snippet 即可恢复。
  *
+ * 维护（用户已授权）：每次完成低代码页面任务后，按 skill mom-lowcode-page-preview §13 自检；
+ * 有新写法就更新本片段、同步到 ~/.dsh/chrome/snippets/，node --check 后在 dsh-chrome 仓库提交。
+ *
  * 与《MOM低代码_AI页面生成说明》对齐的几条：
  *   - 字符串类型保持字符串：pageSizes / dataMapping / parse / $FNX: 不要改成数组/对象/裸函数；
  *   - searchFields 有两份：dynamicConfig.searchFields（设计器配置）与 props.searchFields（运行时）；
