@@ -37,7 +37,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   - `mom-menu-stats.js` —— 按菜单编码批量取数：`__menuData(code,title,link)`，以及分批续跑的 `localStorage.__all` + cursor 模式。
   - `mom-page-probe.js` —— 业务页体检：URL 参数 / `window.PAGECODE` / 实际调过的 `/api/v1/…` / 根组件 / **page.js 读不读 URL 参数**（`GetQueryString` 命中）。查「能不能靠地址带筛选」先跑它，省三次 fetch（1.25.0）。
   - `mom-lowcode-page.js` —— MOM v5 低代码页面助手（1.30.0）：`__lc.savePage({code,name,module,rule})` 只保存草稿并返回**设计器预览地址**（不发布）；`__lc.table/tabs/dialog/hourCol/col/row/input/buttons` 生成表格/页签/弹层/红色超时列；`__lc.q(sql)` 只读取数；`__lc.fc()` 列出页面/弹窗的 form-create 字段与 formData。配合 skill `mom-lowcode-page-preview` 用。
-- `mom-db.js` —— MOM BI 只读查询助手（1.30.0）：`__db.query/count/distinct/one`，带连接重置、42P01、42703 的排查提示。配合 skill `mom-database-ops` 用。
+- `mom-db.js` —— MOM BI 只读查询助手（1.30.0）：`__db.query/count/distinct/one`，外加定表用的 `__db.tables('like 模式')` / `__db.comments('表名')`（字段中文注释）/ `__db.columns('表名')`（空表也能列字段）；带连接重置、42P01、42703 的排查提示。配合 skill `mom-database-ops` 用。
   - `dms-api.js` / `nr-list.js` / `nr-export.js` —— MOM 指标管理、Node-RED 导流程。
 - 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
 
@@ -125,7 +125,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - `unique`/`collapse` 折叠出来的 `×2` 可能是**隔了几分钟的两次点击**，行尾会带上首尾时刻 `（15:23:46 / 15:26:30）`，别当成重复请求。
 - **探针行的响应体**：正常 200 默认不记（隐私/内存口径）；**4xx/5xx 会自动记前 2000 字**（1.21.0 起），所以网络报错的错误正文通常直接就有。要连 200 的响应体也记：先 `window.__dshProbeRespLimit = 2000` 再复现一次，或用 `fetch` 直接打这个接口。
 - `networkDetail` 支持 `saveTo`（响应体全文落盘，JSON 自动缩进）；`replay` 也支持 `saveTo`。
-- 探针只能记**前 1200 字**请求体（`postDataTruncated`），响应体默认不记；replay 遇到截断会直接拒绝（`REPLAY_INCOMPLETE`）——要完整就显式传 `body`。
+- 探针默认只记**前 1200 字**请求体（`postDataTruncated`，原长看 `postDataLength`）；**上限可调**：复现前在页面里设 `window.__dshProbeBodyLimit = 20000`（0=不记，最大 20000），再操作一次就能抓到完整报文。响应体默认不记；replay 遇到截断会直接拒绝（`REPLAY_INCOMPLETE`）——要完整就调大上限后重新复现，或显式传 `body`。
 - **`replay` 也接受 `authFrom`**：探针行的 `Authorization` 已被脱敏，直接重放必 401；补 `authFrom:{"key":"m5_token","typeKey":"m5_tokenType"}` 再放。失败响应（≥400 或 HTML 错误页）不会覆盖你指定的 `.json`，会另存为 `xxx.err.html`。
 - **`replay` 默认不接受截断原文**（1.22.0）：CDP 只存请求体前 2000 字、URL 前 500 字，命中截断直接报 `REPLAY_INCOMPLETE`，不会把半截报文发出去；要真重放就显式传完整 `body` / `url`，只想看会发什么用 `dryRun:true`。
 - **查不到弹窗/抽屉里的接口**：弹窗可能在 page.js 注入之前就打开并取过数了，那一刻的请求根本不会被记录（1.26.0 起空结果会提示）。关掉弹窗重开、或 F5 后重新操作一次再抓；也可以直接用 `fetch` 打这个接口。
