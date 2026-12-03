@@ -6,6 +6,9 @@
  *   await __db.count('v_lim_process_cp')          // 直接返回数字
  *   await __db.distinct('v_lim_process_cp','insp_source_name')
  *   await __db.one("select * from v_lim_process_cp limit 1")
+ *   await __db.tables('%work_order%')             // 表清单（一条语句一个 like，or 会 502）
+ *   await __db.comments('bsm_work_order_activity') // 字段中文注释：定表最快的一步
+ *   await __db.columns('bsm_work_order_activity')  // 列名 + 类型（空表也能列）
  *
  * 只做查询（POST /api/v1/bi/querydata）。建视图/改数据请显式用 __db.query('create view ...')，
  * 并自己确认影响与回滚；默认不重试写操作。
@@ -78,6 +81,43 @@
     return rows && rows.length ? rows[0] : null
   }
 
-  window.__db = { query, count, distinct, one, guard }
-  return { ok: true, helper: 'window.__db', methods: ['query', 'count', 'distinct', 'one', 'guard'] }
+  // 标识符/模式的单引号转义。这些 helper 只拼表名/模式，不接受任意 SQL。
+  const q = (s) => "'" + String(s == null ? '' : s).replace(/'/g, "''") + "'"
+
+  // 表清单：__db.tables('%work_order%')。
+  // 一条语句只放一个 like——where a like .. or b like .. 实测网关直接 502。
+  const tables = async (like) => {
+    const rows = await query(
+      'select tablename from pg_tables where tablename like ' + q(like) + ' order by tablename'
+    )
+    return rows.map((x) => x.tablename)
+  }
+
+  // 字段中文注释：__db.comments('bsm_work_order_activity')。
+  // 按 relname 等值 join pg_description 实测可用（pg_class like 全表扫描才容易被重置）；
+  // 比 select * limit 1 靠字段名猜语义可靠得多。
+  const comments = async (rel) =>
+    query(
+      'select a.attname, d.description from pg_description d ' +
+        'join pg_class c on c.oid = d.objoid ' +
+        'join pg_attribute a on a.attrelid = c.oid and a.attnum = d.objsubid ' +
+        'where c.relname = ' + q(rel) + ' and d.description is not null ' +
+        'order by a.attnum'
+    )
+
+  // 列名 + 类型：__db.columns('bsm_work_order_activity')。走 pg_attribute，空表也能列。
+  const columns = async (rel) =>
+    query(
+      'select a.attname as name, format_type(a.atttypid, a.atttypmod) as type from pg_attribute a ' +
+        'join pg_class c on c.oid = a.attrelid ' +
+        'where c.relname = ' + q(rel) + ' and a.attnum > 0 and not a.attisdropped ' +
+        'order by a.attnum'
+    )
+
+  window.__db = { query, count, distinct, one, tables, comments, columns, guard }
+  return {
+    ok: true,
+    helper: 'window.__db',
+    methods: ['query', 'count', 'distinct', 'one', 'tables', 'comments', 'columns', 'guard'],
+  }
 })()
