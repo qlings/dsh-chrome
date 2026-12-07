@@ -2,6 +2,23 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.31.0 改了什么（一次「MES 接口文档」任务：截图重复内容、CORS、空缓冲、0 字正文）
+
+任务：在 MOM（河北东丽 5.0.x）上核对组织机构/人员的查询与修改接口，产出对外接口文档；全程只读。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| 80% 缩放下 `unit:"css"` 截图印出 2~3 份页面 | 只提示「黑边」，没提重复内容，差点把重复图当页面异常去查 | 新增警告：`unit:"css"` 且 `pageZoom≠1` 时点名「可能重复拼接，改用 zoom100」；SKILL §5.1 同步写清 |
+| 跨端口（3500 Dapr 网关）`fetch` 只回 `Failed to fetch` | 提示语只讲连接重置/SQL 拦截，容易误判成网关挂了 | `Failed to fetch` 单独给 CORS 提示（host/端口不同 → 用 pwsh 直连）；SKILL §4 补一条 |
+| 刚接管的已打开标签 `networkLog` 缓冲为空 | 提示只说「请求还没发生」，实际是探针注入前的请求没记 | 空缓冲提示补「先点刷新/触发一次查询或 F5」；SKILL §4 同步 |
+| `read` 在业务 iframe 回「正文 0 字」但 outline 有元素 | 反复 read 同一帧，白耗一轮 | read 回执直接给下一步（screenshot / frames 核对帧）；SKILL §1 同步 |
+
+文档侧：`references/mom-backend.md` 新增「§2.1 Dapr 入口（3500，不需要 Bearer）」与一套「只校验 Authorization」的部署数据点。
+
+自测：`node --check` 三个改动的 lib 文件通过；`node --test tests/*.test.mjs` 全过。
+
+升级注意：改了 `lib/actions.js`、`lib/extra.js`（宿主侧，**重启 DSH 生效**）、`SKILL.md`、`references/mom-backend.md`；`extension/manifest.json`、`extension/page.js` 只随版本号变更，需重载扩展 + F5。
+
 ## 1.30.0 改了什么（一次「低代码页面收尾」：默认页签、图标按钮、截图缩放）
 
 任务：MOM 低代码「检化验过程管理 + 标准时长维护」收尾——改单选、调弹窗排版、查默认页签、核对三 sheet 数据。

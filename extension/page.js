@@ -16,7 +16,7 @@
 
   // 页面世界拿不到 chrome.runtime，版本只能手写；升级时与 manifest.json 的 version 同步。
   // 每次发布都跟着升：否则 diag 会一直提示「页面脚本是旧版，按 F5」。
-  const PAGE_VERSION = '1.30.0'
+  const PAGE_VERSION = '1.31.0'
 
   /* ------------------------------ 帧作用域 ------------------------------
    * 同源 iframe 在门户类页面里是常态（壳页 + 业务 iframe）：以前 read/click/

@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.30.0）
+# chrome —— 接管本机 Chrome（v1.31.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -71,6 +71,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - `wait time:N` 是「纯等 N 秒」：宿主按 N 给预算（1.24.0 修；以前 23 秒就被判 `COMMAND_TIMEOUT`），别和 `timeoutMs` 混着用。
 - **落盘的大 JSON 别直接 `read`**：`read` 每行只回 2000 字，单行几千字的接口响应根本看不完。落盘时 `.json` 会自动缩进，再按字段用脚本（python/node）解析。
 - `read` 会「下沉」：传了 `frame` 但那帧正文太少（<300 字）时，它会改读它下面正文最长的子 iframe，回执会写「自动下沉到 iframe…」。**看到这句就别把这段正文当成你指定的那帧**，要读本帧自身就传 `selector` 收窄。
+- `read` 回「正文 0 字」但 `outline` 明明列出了元素：先 `screenshot` 确认页面真的渲染了（业务 iframe 偶发这种情况），别连着重复 read；同时用 `frames` 核对读的是不是目标帧。
 
 ## 2. 定位与操作
 
@@ -129,10 +130,12 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - **`replay` 也接受 `authFrom`**：探针行的 `Authorization` 已被脱敏，直接重放必 401；补 `authFrom:{"key":"m5_token","typeKey":"m5_tokenType"}` 再放。失败响应（≥400 或 HTML 错误页）不会覆盖你指定的 `.json`，会另存为 `xxx.err.html`。
 - **`replay` 默认不接受截断原文**（1.22.0）：CDP 只存请求体前 2000 字、URL 前 500 字，命中截断直接报 `REPLAY_INCOMPLETE`，不会把半截报文发出去；要真重放就显式传完整 `body` / `url`，只想看会发什么用 `dryRun:true`。
 - **查不到弹窗/抽屉里的接口**：弹窗可能在 page.js 注入之前就打开并取过数了，那一刻的请求根本不会被记录（1.26.0 起空结果会提示）。关掉弹窗重开、或 F5 后重新操作一次再抓；也可以直接用 `fetch` 打这个接口。
+- **刚接管的标签抓不到历史请求**：探针是注入之后才开始记录的，页面在注入前发出的请求不会有（尤其是一个开了很久、早加载完的门户页）。接管现成页面时先点一次「刷新」或触发一次查询（或直接 F5）再抓，别一上来就判定接口没发。
 - 401 先看页面自己的请求头：很多后台只收 POST，GET 会被网关直接 401。
 - **4xx + `text/html` 不等于接口不存在**：内网网关超时（常见 15s）也会返回 404 HTML「Sorry, Page Not Found」；先看耗时（行尾 `15012ms` 就是它）再判断。真要确认"接口通不通/报文对不对"，见 `references/mom-backend.md` 的「裸 socket 探测」——浏览器改不了 `Content-Length`/`Host`，这类问题必须用本机 pwsh 发原始 HTTP。
 - 在页面上下文发请求：`fetch`（cookie 自动带、相对地址按当前帧解析）。
   `body` 传对象会自动 JSON 化并补头；**传 JSON 字符串** 1.16.0 起也会识别并补 `Content-Type`。
+- **跨域会被 CORS 挡**：`fetch` 在页面上下文执行，目标与页面不同源（不同域名/**不同端口**，例如 MOM 的 3500 Dapr 网关 vs 7077 门户）时浏览器直接回 `Failed to fetch`，跟接口通不通无关。这类内部接口用 `pwsh Invoke-WebRequest` 从本机直连（判据见 `references/mom-backend.md` §9），或把测试页建在同源下。
 - 鉴权：`authFrom:{"key":"m5_token"}` 自动从 localStorage 取令牌加头（值不回显）；带 `typeKey` 时拼成 `Bearer <token>`。
 - 大响应：`saveTo` / `saveToDir` 落盘；只看字段：`shape:true`。批量抓同 URL、不同 body 的接口用 `nameFrom:"字段名"`，文件名会变成 `01_<字段值>.json`，不用事后按顺序反推。
 - `fetch` 只在 `json:true` 或 `shape:true` 时解析 JSON；单个 JSON 超过 300KB 不再随回传（标 `jsonOmitted`），要全文用 `saveTo` 落盘（1.22.0）。
@@ -182,6 +185,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   ```
   输出就是 1920×999，不随 DPR/缩放变大；元素截图/局部裁剪同样适用。
 - **缩放≠100% 又想画面完整**：用 `unit:"auto"`（缩放≠100% 时自动临时切 100% 截图，截完恢复原缩放）或 `unit:"zoom100"`（总是先切 100%）。1.30.0 起 auto 不再只是换 css 尺寸——实测 80% 时单换 css 仍会把 1440 内容补到 1800 画布。
+- **缩放≠100% + `unit:"css"` 会截出重复内容**（2026-12-07 实测 80% 缩放：一张 1800×936 的图里同一页面印了 2~3 份）。这种场景一律 `unit:"zoom100"`（或先 `{"action":"zoom","value":1}`），不要用 `css`。
 - **整屏截图**：不传 `clip` 就是当前视口；1.27.0 起默认 `captureBeyondViewport=false`，减少固定头/吸顶元素拼出来的“重复页头”。
 - **截图超时**：`CDP_TIMEOUT` 会自动退回“不跨视口”再试一次，回执写“已退回视口”；仍失败就等页面稳定/换新标签，别原样连发。
 - **页面缩放**：`{"action":"zoom","value":1}` 还原到 100%（`value` 0.25–5）；`emulate` 的 `width/height` 是缩放前尺寸，1.27.0 会回读 `innerWidth/innerHeight` 并尽量按 CSS 尺寸补偿，回执同时给“请求/实际”。

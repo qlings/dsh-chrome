@@ -29,7 +29,40 @@
 
 有的部署（如 perf/dms 门户）还会校验 `X-Action-Code`、`X-App-Code`、`X-Function-Code`；另一套 MOM 不需要。
 
+**又一套部署（河北东丽 `192.168.10.231:7077`，2026-12-07 实测）**：`department/query`、`person/query` 只带 `authorization` + `Content-Type` 就返回 200；`moduleCode` / `X-App-Code` / `X-Function-Code` / `X-Operator` 不传也不影响结果（缺 `Authorization` 则 openresty 直接 401）。仍建议照抄页面请求头，便于审计、也免得网关策略收紧后失效。
+
 `fetch` 的 `headers` 只写非默认项，`authFrom` 负责 authorization。
+
+## 2.1 服务间调用：Dapr 入口（3500，不需要 Bearer）
+
+ESB、服务间调用走的是 MOM 的 Dapr 入口，不是 7077 门户网关：
+
+- 形态：`POST http://<mom-host>:3500/api/v1/<module>/<path>`（ESB 与 MOM 同机时用 `http://127.0.0.1:3500`），**不需要 `Authorization`**。
+- 必带两个头：
+
+| 头 | 值 | 说明 |
+|---|---|---|
+| `dapr-api-token` | 共享密钥，各接口同一个 | 向运维要；**不要写进对外接口文档** |
+| `dapr-app-id` | `mom-mes-svc` / `mom-inventory-svc` | 决定请求落到哪个服务 |
+
+| 模块 | app-id |
+|---|---|
+| `sm`（组织机构、人员）、`mes`、`lim`、`eam` 等 | `mom-mes-svc` |
+| `inv`（库存） | `mom-inventory-svc` |
+
+- 判据（2026-12-07 实测 `mom-mes-svc`）：
+
+| 现象 | 含义 |
+|---|---|
+| 缺 `dapr-api-token` → **401** | 网关层鉴权失败 |
+| 缺 `dapr-app-id` → **404** | 没有目标服务 |
+| app-id 指向没有该路径的服务（如用 `mom-inventory-svc` 调 sm 接口）→ **404** | 路径/服务不匹配，不是接口不存在 |
+| app-id 写错（服务不存在）→ **500** | 服务名不存在 |
+| **200** | 正常，返回同样的 `{code,msg,data}` |
+
+- 实测：`person/query` 928 条、`department/query` 82 条，均只带上述两个头 + `Content-Type`，无 Bearer。
+- 浏览器里 `fetch` 会被 CORS 挡（3500 与 7077 不同端口）——用 `pwsh Invoke-WebRequest` 直连验证（见 §9 的思路，普通 REST 不必上裸 socket）。
+- 与 `/esb/api/*` 区分：`/esb/api` 是 Node-RED 对外路由，网关 15s 超时会回 404 HTML（见 §8）。
 
 ## 3. 只收 POST
 
