@@ -282,11 +282,104 @@
     return { ok: true, id: page.id, updateTime: page.update_time, tables: out }
   }
 
-  window.__lc = { T, TY, post, q, pageByCode, previewUrl, col, hourCol, table, tabs, input, row, dialog, buttons, savePage, fc, CMP, search, published, cols }
+  /** 字段定义小工具：field('plan_code','计划编码','text',50,true) */
+  const field = (code, name, type, len, required) => ({
+    field_code: code, field_name: name, field_type: type || 'text',
+    field_length: len == null ? '' : String(len), field_required: required ? '1' : '0',
+  })
+
+  /** 创建页面模型：is_create=1 会生成表（add → addList → createmodel 三步）。 */
+  const createModel = async (o) => {
+    const opts = o || {}
+    const code = opts.model_code || opts.code
+    const name = opts.model_name || opts.name || code
+    if (!code) return { ok: false, step: 'args', msg: '需要 model_code' }
+    const isCreate = String(opts.is_create == null ? (opts.createTable ? '1' : '0') : opts.is_create)
+    const q = await post('/api/v1/lowcode/lowcode_model/query', {
+      conditions: JSON.stringify([{ name: 'model_code', value: code, compare: 0, character: 0, child: [] }]),
+      pageIndex: 1, pageSize: 5, orderSort: '[]',
+    })
+    const exists = q && q.data && q.data.datas && q.data.datas[0]
+    if (exists && !opts.reuse) return { ok: true, id: exists.id, model_code: code, skipped: 'exists' }
+    let id = exists && exists.id
+    if (!exists) {
+      const add = await post('/api/v1/lowcode/lowcode_model/add', {
+        id: '', model_code: code, model_name: name, model_type: '1', model_version: 1,
+        is_create: isCreate, remark: opts.remark || '',
+      })
+      if (!add || add.code !== 0) return { ok: false, step: 'add', resp: add }
+      const q2 = await post('/api/v1/lowcode/lowcode_model/query', {
+        conditions: JSON.stringify([{ name: 'model_code', value: code, compare: 0, character: 0, child: [] }]),
+        pageIndex: 1, pageSize: 5, orderSort: '[]',
+      })
+      id = q2 && q2.data && q2.data.datas && q2.data.datas[0] && q2.data.datas[0].id
+      if (!id) return { ok: false, step: 'reload', resp: q2 }
+    }
+    const fields = (opts.fields || []).map((f, i) => Object.assign({
+      pcode: code, id: '', remark: '', field_auto: '0', field_required: '0',
+    }, f, { field_order: f.field_order != null ? f.field_order : i + 1 }))
+    if (fields.length) {
+      const fl = await post('/api/v1/lowcode/lowcode_model_content/addList', fields)
+      if (!fl || fl.code !== 0) return { ok: false, step: 'fields', resp: fl }
+    }
+    if (isCreate === '1') {
+      const cm = await post('/api/v1/lowcode/lowcode_model/createmodel', {
+        id, model_code: code, model_name: name, model_type: '1', model_version: '1', is_create: 1,
+      })
+      if (!cm || cm.code !== 0) return { ok: false, step: 'createmodel', resp: cm, id }
+      return { ok: true, id, model_code: code, created: true, table: code }
+    }
+    return { ok: true, id, model_code: code, created: true }
+  }
+
+  /** 主表行点击 → 子表按字段映射刷新；返回三段配置，Object.assign 进主表规则即可。 */
+  const masterDetail = (o) => {
+    const opts = o || {}
+    const mapping = (opts.mappings || []).map((m) => ({
+      resourceField: Array.isArray(m) ? m[0] : m.resourceField,
+      targetField: Array.isArray(m) ? m[1] : m.targetField,
+    }))
+    const id = opts.id || ('handler_' + Date.now())
+    const action = {
+      type: 'paramMapping', target: opts.detailField, targetMethod: 'setParamMapFun',
+      paramMapping: mapping, description: '', _mappingRules: mapping,
+      value: '', title: '', content: '', url: '', method: 'GET', params: [], options: '[]',
+      script: '', onConfirm: '', onCancel: '',
+    }
+    return {
+      _visualConfig: {
+        events: [{ id, enabled: true, eventType: 'rowClick', trigger: 'always', triggerField: '', triggerValue: '', actions: [action] }],
+        handlers: { rowClick: [{ id, trigger: 'always', triggerField: '', triggerValue: '', actions: [Object.assign({}, action, { paramMapping: JSON.stringify(mapping) })] }] },
+      },
+      on: { rowClick: '$FNX:$inject.api.eventHandlers($inject,"rowClick")' },
+    }
+  }
+
+  /** 表格导入按钮配置（buttonType 和 event 都要是 import，缺一个就不弹窗）。 */
+  const importButton = (o) => {
+    const opts = o || {}
+    const list = (opts.fields || []).map((f) => (Array.isArray(f)
+      ? { code: f[0], required: f[1] === true }
+      : { code: f.code, required: f.required === true }))
+    const FieldInfo = {}
+    list.forEach((f) => { FieldInfo[f.code] = { isRequired: f.required } })
+    return {
+      id: opts.id || 'btnImport_M', text: opts.text || '导入', buttonType: 'import', event: 'import',
+      importRules: {
+        tableName: opts.table, moduleID: opts.module || '',
+        ZhFilePath: opts.zhPath || '', EnFilePath: opts.enPath || '',
+        FieldInfo, fieldNames: opts.fieldNames || list.map((f) => f.code),
+        deRepeat: opts.deRepeat || '',
+      },
+      disableCondition: 'always', dataConditionConfig: [],
+    }
+  }
+
+  window.__lc = { T, TY, post, q, pageByCode, previewUrl, col, hourCol, table, tabs, input, row, dialog, buttons, savePage, fc, CMP, search, published, cols, field, createModel, masterDetail, importButton }
   return {
     ok: true,
     helper: 'window.__lc',
-    methods: ['post', 'q', 'pageByCode', 'previewUrl', 'col', 'hourCol', 'table', 'tabs', 'input', 'row', 'dialog', 'buttons', 'savePage', 'fc', 'search', 'published', 'cols'],
+    methods: ['post', 'q', 'pageByCode', 'previewUrl', 'col', 'hourCol', 'table', 'tabs', 'input', 'row', 'dialog', 'buttons', 'savePage', 'fc', 'CMP', 'search', 'published', 'cols', 'field', 'createModel', 'masterDetail', 'importButton'],
     note: '只保存 content_json 用于设计器预览；不发布、不写菜单/权限。用法：const p=await __lc.savePage({code,name,module,rule}); location.href=p.preview',
   }
 })()

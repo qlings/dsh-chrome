@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.32.0）
+# chrome —— 接管本机 Chrome（v1.33.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -36,7 +36,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   - `mom-api.js` —— 同源后台取数底座：`__post2`（带 MOM 业务头的 POST）、`__probePage`（把页面装进隐藏 iframe，读 performance 拿到它**真实调了哪些接口**）、`__count2`（总数 + 最早创建时间）、`__pickListApi`。
   - `mom-menu-stats.js` —— 按菜单编码批量取数：`__menuData(code,title,link)`，以及分批续跑的 `localStorage.__all` + cursor 模式。
   - `mom-page-probe.js` —— 业务页体检：URL 参数 / `window.PAGECODE` / 实际调过的 `/api/v1/…` / 根组件 / **page.js 读不读 URL 参数**（`GetQueryString` 命中）。查「能不能靠地址带筛选」先跑它，省三次 fetch（1.25.0）。
-  - `mom-lowcode-page.js` —— MOM v5 低代码页面助手（1.30.0）：`__lc.savePage({code,name,module,rule})` 只保存草稿并返回**设计器预览地址**（不发布）；`__lc.table/tabs/dialog/hourCol/col/row/input/buttons` 生成表格/页签/弹层/红色超时列；`__lc.q(sql)` 只读取数；`__lc.fc()` 列出页面/弹窗的 form-create 字段与 formData。配合 skill `mom-lowcode-page-preview` 用。
+  - `mom-lowcode-page.js` —— MOM v5 低代码页面助手（1.33.0）：`__lc.savePage({code,name,module,rule})` 只保存草稿并返回**设计器预览地址**（不发布）；`__lc.table/tabs/dialog/hourCol/col/row/input/buttons` 生成表格/页签/弹层/红色超时列；`__lc.q(sql)` 只读取数；`__lc.fc()` 列出页面/弹窗的 form-create 字段与 formData；1.33.0 新增 `__lc.field()`（字段定义）、`__lc.createModel()`（add→addList→createmodel 建模型/生成表）、`__lc.masterDetail()`（主表行点击→子表字段映射）、`__lc.importButton()`（表格导入按钮）。配合 skill `mom-lowcode-page-preview` 用。
 - `mom-db.js` —— MOM BI 只读查询助手（1.30.0）：`__db.query/count/distinct/one`，外加定表用的 `__db.tables('like 模式')` / `__db.comments('表名')`（字段中文注释）/ `__db.columns('表名')`（空表也能列字段）；带连接重置、42P01、42703 的排查提示。配合 skill `mom-database-ops` 用。
   - `dms-api.js` / `nr-list.js` / `nr-export.js` —— MOM 指标管理、Node-RED 导流程。
 - 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
@@ -59,6 +59,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 > **`saveTo` 的路径基准（1.26.0 补）**：只写文件名（`"a.json"`）落 `~/.dsh/chrome/out/`；**带目录的相对路径按宿主进程目录解析**（DSH 的 cwd 是 profile 目录，通常 `~/.dsh/profiles/desktop`），**不是会话工作区**——要落到工作区就传绝对路径。回执末尾会写本次的基准目录。2026-12-02 排查时文件散在 `~/.dsh/chrome/out`、`profiles/desktop`、工作区三处，就是没注意这条。
 > `eval` 结果超过 6000 字时回执会截断并提示「加 saveTo 落全量」（1.26.0 起），看到就照做，别原样重发。
+> **单条结果硬上限 2MB（1.33.0 说清楚）**：`saveTo` 要的是全量，但页面侧最多返回 2,000,000 字符，超了会按字段深度裁剪并把文件落成 `xxx.partial.json`、回执标“裁剪版，非全量”。2026-12-09 实测：14,385,235 字的页面规则只存下 2,823,920 字。要全量就按页/分批多次 `eval` 各自 `saveTo`，或 push 到 `window.__dshChunks` 再抢救；别把 `.partial` 当全量去解析。
 
 ## 1. 看页面：outline → rows → read
 
@@ -143,6 +144,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - **单次读取上限 2,000,000 字符**（`fetch`/`read`/`eval`/`value` 共用 `page.js` 里的 clamp）：超了 `fetch` 标 `truncated`、把响应**另存为 `<saveTo>.partial.txt` 且不覆盖目标文件**。几 MB 的前端 bundle（实测 2.36MB 的 `designer.umd.js`）别硬截，直接 `pwsh Invoke-WebRequest -OutFile` 从本机下完整副本——反查低代码/前端逻辑时经常要 grep 整份 bundle。
 - **不可逆操作先 dry-run**（提交/审批/下单前）：`netBlock patterns:["task_approve"]` → 点提交 → `netBlock op:"hits"` 看真实请求体 → `op:"off"` 再真提交。
 - 生产只读排查：`netBlock` 只登记不发（`dryRun:true` 拦所有写请求），完事 `op:"off"`。
+- **验证下载（导出/下载日志）**：`downloads` 1.33.0 起优先用 `chrome.downloads`（能查到**点动作之前就已完成**的下载，全浏览器历史，不限本标签），没有才回 CDP 缓冲；仍为空就去看 `%USERPROFILE%\Downloads`。2026-12-09 实测：页面导出文件已落盘，旧 `downloads` 仍报 0 条。
 - 噪声过滤（MOM 门户实测够用）：`ignore:"i18n|weather|UnhandledMsgCount|heartbeat|unReadCount|\\.js\\?|\\.css|favicon"`。
 
 - **查前端怎么拼参数、怎么格式化**：用 `sourceSearch` 搜关键常量（如 `compare:12`、`value-format`、`compare=`），比翻文档快；低代码日期搜索的协议（`daterange` → `compare:12` + `["YYYY-MM-DD","YYYY-MM-DD"]`）就是这么定位的。
@@ -192,6 +194,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - **整屏截图**：不传 `clip` 就是当前视口；1.27.0 起默认 `captureBeyondViewport=false`，减少固定头/吸顶元素拼出来的“重复页头”。
 - **截图超时**：`CDP_TIMEOUT` 会自动退回“不跨视口”再试一次，回执写“已退回视口”；仍失败就等页面稳定/换新标签，别原样连发。
 - **页面缩放**：`{"action":"zoom","value":1}` 还原到 100%（`value` 0.25–5）；`emulate` 的 `width/height` 是缩放前尺寸，1.27.0 会回读 `innerWidth/innerHeight` 并尽量按 CSS 尺寸补偿，回执同时给“请求/实际”。
+- **1.33.0：截图回执的 pageZoom 以 `chrome.tabs.getZoom` 为准**。以前用 `outerWidth/innerWidth` 比值，设计器预览页在 zoom 后会被读成 11% 并误发“重复拼接”警告（实际 100%）；现在异常比值不再采用，`zoom` 动作回执仍是权威。
 - 偶发四宫格/重复页头：重拍一次；仍不行就 `clip` 收窄或用 `unit:"css"` 固定尺寸。
 
 ### 5.2 同源静态页 / 本地 HTML 怎么测（1.26.0 踩坑）
@@ -382,6 +385,13 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 片段 `mom-lowcode-page`：新增 `__lc.fc()`（列出所有 form-create 实例的字段与 formData）。
 - 新片段 `mom-db.js`：`__db.query/count/distinct/one`，带 RESET/42P01/42703 提示与长语句/多语句拦截。
 
-### 12.4 维护约定
+### 12.4 本版新增（1.33.0）
+
+- `eval` 大结果：`saveTo` 超过 2MB 上限时落成 `xxx.partial.json`，回执明确“裁剪版，非全量”，不再假装全量。
+- `downloads`：新增 `downloads` 权限 + `chrome.downloads` 兜底，能查到点动作之前就完成的下载（导出验证不再报 0 条）；没有才回 CDP 缓冲，回执会标来源。
+- 截图/`diag` 的 `pageZoom` 改以 `chrome.tabs.getZoom` 为准，修掉设计器页“页面缩放 11%”的假读数与误警告。
+- 片段 `mom-lowcode-page`：`__lc.field / createModel / masterDetail / importButton`。
+
+### 12.5 维护约定
 
 做完低代码页面任务后，按 skill `mom-lowcode-page-preview` §13 自检：有新写法就更新该 skill，并同步 `snippets/mom-lowcode-page.js`（改包内文件 + 覆盖 `~/.dsh/chrome/snippets/` 副本 + `node --check` + 提交 dsh-chrome 仓库）。只沉淀可复用结论，不写凭据和一次性业务数据。

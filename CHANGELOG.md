@@ -2,6 +2,21 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.33.0 改了什么（一次「LIMS 检验项分值」低代码任务：大结果落盘、导出验证、截图缩放）
+
+任务：在 MOM 低代码平台做「检验项分值维护」「车间检验分值统计」两个页面，中间要用 `eval saveTo` 导出 206 个页面规则，并点页面「导出」验证下载。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| `eval saveTo` 大结果被裁剪却标“全量” | 返回值 14,385,235 字，超过单次 2MB 上限被按字段深度裁剪；文件只存下 2,823,920 字，回执仍写「已落盘（…字，全量）」，深层的 `_visualConfig`/`importRules` 变成“（嵌套过深）”，只能逐页重取 | 结果被裁剪时落成 `xxx.partial.json`，回执写「裁剪版，非全量」+ 原始字数，并提示分批/`__dshChunks` 取全量 |
+| `downloads` 查不到 JS 触发的下载 | 点页面「导出」后文件已出现在 Downloads，`downloads` 仍报 0 条——下载事件只在 CDP attach 之后才开 | manifest 加 `downloads` 权限；`downloads` 优先 `chrome.downloads.search`（含动作前已完成的下载、全浏览器历史），没有才回 CDP 缓冲，回执标来源 |
+| 截图 `pageZoom` 读歪 | `zoom value:1` 后截图回执报「页面缩放 11%」并误发“重复拼接”警告，实际 100% | `pageZoom` 以 `chrome.tabs.getZoom` 为准，`outerWidth/innerWidth` 只作兜底，异常比值（<0.2 或 >5）不采用；`diag` 同步 |
+| 低代码常用动作每次手写 | 建 9 个模型要手工拼 add/addList/createmodel；主表行点击联动、导入按钮结构深、易漏键 | 片段 `mom-lowcode-page.js` 新增 `__lc.field()`、`__lc.createModel()`、`__lc.masterDetail()`、`__lc.importButton()` |
+
+自测：`node --check` 过 `lib/actions.js`、`extension/executor.js`、`snippets/mom-lowcode-page.js`；`node --test tests/*.test.mjs` 全过；片段在已登录 MOM 页 `eval snippet` 冒烟（方法齐全）。
+
+升级注意：改了 `extension/manifest.json`（新增 `downloads` 权限）、`extension/executor.js`（**重载扩展**）、`lib/actions.js`（宿主侧，**重启 DSH 生效**）、`snippets/mom-lowcode-page.js`（同步 `~/.dsh/chrome/snippets/`）、`SKILL.md`；`package.json`/`page.js`/`lib/index.js` 随版本号变更。
+
 ## 1.32.0 改了什么（一次「备品备件入库是否调 ESB」的排查：打错标签、fetch 误判、文档缺口）
 
 任务：在 MOM 门户里核对备品备件入库页与 ESB 流程 `EAM_NC_OutApply`，判断入库会不会给 ESB 发请求、申请类型为什么没传给 WMS。全程只读。

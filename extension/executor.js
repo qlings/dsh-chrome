@@ -787,6 +787,20 @@ async function waitNavigation(tabId, timeoutMs = 20000, expectUrl) {  const star
 /* 截图（支持局部裁剪 / 缩放，省流量也省 token）                          */
 /* ------------------------------------------------------------------ */
 
+/**
+ * 页面缩放：以 chrome.tabs.getZoom 为准。outerWidth/innerWidth 比值只作兜底——
+ * 2026-12-09 实测：设计器预览页在 zoom 动作后 ratio 读成 0.11，截图回执报「页面缩放 11%」
+ * 并误发“重复拼接”警告，实际是 100%。异常比值（<0.2 或 >5）一律不用。
+ */
+async function pageZoomOf(tabId, ratio) {
+  const usable = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0.2 && v < 5
+  let z = null
+  try { z = await chrome.tabs.getZoom(tabId) } catch { z = null }
+  if (usable(z)) return Number(z.toFixed(4))
+  if (usable(ratio)) return Number(ratio.toFixed(4))
+  return 1
+}
+
 async function capture(tabId, opts = {}) {
   const tab = await chrome.tabs.get(tabId)
 
@@ -796,6 +810,9 @@ async function capture(tabId, opts = {}) {
   // 右下 25% 是黑的；不把这两个数报出来，用户只能靠猜。
   const vp = await exec(tabId, 'inPageViewport', {}, { timeoutMs: 6000 }).catch(() => null)
   const vpOk = vp && vp.ok !== false && Number(vp.width) > 0
+  // 页面缩放：tabs.getZoom 权威值；ratio 只用当兜底（见 pageZoomOf 注释）。
+  const vpRatio = vpOk && vp.outerWidth ? Number(vp.outerWidth) / Number(vp.width) : null
+  const pageZoom = await pageZoomOf(tabId, vpRatio)
 
   // 裁剪区域：元素 → 元素矩形；给了 clip → 用它；否则整屏视口。
   // 全部换算成「文档坐标」（CDP 的 clip 用的是文档坐标）。
@@ -870,7 +887,7 @@ async function capture(tabId, opts = {}) {
       cssHeight: cssH,
       dpr: vpOk ? vp.dpr : 1,
       zoom: vpOk && vp.outerWidth ? Number((vp.width / vp.outerWidth).toFixed(4)) : 1,
-      pageZoom: vpOk && vp.outerWidth ? Number((vp.outerWidth / vp.width).toFixed(4)) : 1,
+      pageZoom,
       unit,
       resampled: fit ? fit.resized : false,
       fallback: shot.fallback || null,
@@ -902,7 +919,7 @@ async function capture(tabId, opts = {}) {
     cssWidth: clip ? clip.width : null, cssHeight: clip ? clip.height : null,
     dpr: vpOk ? vp.dpr : 1,
     zoom: vpOk && vp.outerWidth ? Number((vp.width / vp.outerWidth).toFixed(4)) : 1,
-    pageZoom: vpOk && vp.outerWidth ? Number((vp.outerWidth / vp.width).toFixed(4)) : 1,
+    pageZoom,
     unit: 'device', crop: cropInfo, via: 'captureVisibleTab',
   }
 }
@@ -1906,10 +1923,37 @@ export async function runCommand(cmd) {
 
       case 'downloads': {
         const { tab, via: v } = await loc(); via = v
-        // 下载事件只在 CDP 挂着时才有；先确保挂上，再回最近的记录。
-        await cdp.ensure(tab.id, { domains: [] }).catch(() => {})
-        const out = cdp.downloadRows(tab.id, p.limit)
-        data = { ok: true, ...out, tab: tabBrief(tab) }
+        const cap = Math.max(1, Math.min(50, Number(p.limit) || 20))
+        // 主路：chrome.downloads 能查到“动作之前就已经完成”的下载（CDP 事件只在 attach 之后才有）。
+        // 2026-12-09 实测：页面点“导出”后文件已在 Downloads，CDP 缓冲仍是 0 条。
+        let rows = []
+        let source = ''
+        try {
+          if (chrome.downloads && chrome.downloads.search) {
+            const items = await chrome.downloads.search({ limit: cap, orderBy: ['-startTime'] })
+            rows = (items || []).map((it) => ({
+              ts: it.startTime ? Date.parse(it.startTime) : Date.now(),
+              guid: it.id == null ? '' : 'dl-' + it.id,
+              url: String(it.finalUrl || it.url || '').slice(0, 500),
+              file: String(it.filename || ''),
+              state: it.state || 'unknown',
+              received: Number(it.bytesReceived) || 0,
+              total: Number(it.totalBytes) || 0,
+              endedAt: it.endTime ? Date.parse(it.endTime) : null,
+              exists: it.exists,
+              danger: it.danger,
+            }))
+            if (rows.length) source = 'chrome.downloads'
+          }
+        } catch { /* 权限/接口不可用：退回 CDP 缓冲 */ }
+        if (!rows.length) {
+          // 兜底：CDP 缓冲。先确保挂上，之后新下载才会进缓冲。
+          await cdp.ensure(tab.id, { domains: [] }).catch(() => {})
+          const out = cdp.downloadRows(tab.id, cap)
+          rows = out.rows || []
+          source = 'cdp'
+        }
+        data = { ok: true, rows, total: rows.length, returned: rows.length, source, via, tab: tabBrief(tab) }
         break
       }
 
@@ -2120,12 +2164,13 @@ export async function runCommand(cmd) {
         }
         const main = await viaInject(tab.id, mainProbe, {}, 'MAIN', 8000, null)
         if (main && main.ok !== false && main.ok) {
+          const ratio = main.innerWidth && main.outerWidth ? main.outerWidth / main.innerWidth : null
           out.viewport = {
             innerWidth: main.innerWidth, innerHeight: main.innerHeight,
             outerWidth: main.outerWidth, outerHeight: main.outerHeight,
             dpr: main.dpr, vvScale: main.vvScale,
-            // 页面缩放：outer/inner，100% 时约等于 1。Windows 显示缩放 + Chrome 页面缩放会叠加。
-            pageZoom: main.innerWidth && main.outerWidth ? Number((main.outerWidth / main.innerWidth).toFixed(4)) : 1,
+            // 页面缩放：以 tabs.getZoom 为准，outer/inner 只作兜底（设计器预览页会读歪）。
+            pageZoom: await pageZoomOf(tab.id, ratio),
           }
         }
         out.evalWorlds = {

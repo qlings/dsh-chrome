@@ -206,5 +206,30 @@ const fakeBridge = (handler) => ({ call: async (action, params) => handler(actio
   ok(/成功 2 个/.test(r.message), '回执给出成功数', r.message.split('\n')[0])
 }
 
+/* 14. eval saveTo：结果被 2MB 上限裁剪时落 .partial 并标“裁剪版，非全量”（1.33.0） */
+{
+  console.log('14) eval 大结果落盘口径')
+  const fs = await import('node:fs/promises')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-chrome-eval-'))
+  const trimmed = '{"a":"' + 'x'.repeat(100) + '"}'
+  const bridge = fakeBridge((action) => {
+    if (action !== 'eval') throw new Error('unexpected ' + action)
+    return { ok: true, tab, type: 'string', value: trimmed, world: 'MAIN', truncated: true, valueLength: 14385235 }
+  })
+  const r = await performAction(bridge, 'eval', { code: 'x', saveTo: 'trimmed.json' }, { root })
+  ok(r.ok, 'eval 成功')
+  ok(/trimmed\.partial\.json$/.test(r.detail.file || ''), '裁剪时落成 .partial.json', r.detail.file)
+  ok(/裁剪版，非全量/.test(r.message), '回执写明裁剪版非全量', r.message.split('\n').slice(-2).join(' | '))
+  ok(/原始 14385235 字/.test(r.message), '回执带原始字数', r.message)
+  const saved = await fs.readFile(r.detail.file, 'utf8').catch(() => '')
+  ok(saved === trimmed, '落盘内容就是本次裁剪结果')
+  const full = fakeBridge(() => ({ ok: true, tab, type: 'string', value: '{"a":1}', world: 'MAIN', truncated: false, valueLength: 7 }))
+  const r2 = await performAction(full, 'eval', { code: 'x', saveTo: 'full.json' }, { root })
+  ok(/full\.json$/.test(r2.detail.file || ''), '未裁剪时用原文件名', r2.detail.file)
+  ok(!/裁剪版/.test(r2.message) && /已落盘：/.test(r2.message), '未裁剪时回执照旧', r2.message.split('\n').slice(-2).join(' | '))
+}
+
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')
 process.exit(fails ? 1 : 0)
