@@ -175,6 +175,65 @@ ifr.remove()
 - 先验证「接口层能不能精确命中」比改页面快：直接 `fetch` 列表接口，条件写 `name=code, compare=1`（包含），
   回 `total:1` 就说明只差「页面读参数」这一步（工艺事件页：`POST /api/v1/bsm/WorkOrderAbnormalRecord/query`）。
 
+### 5.2.1 跳转端：低代码表格列怎么把参数带过去（2026-12-09 实测）
+
+低代码（form-create）表格的列配置在页面 `content_json.rule` 的 `props.dynamicConfig.columns[]` 里，
+跳转靠这三个键：
+
+```json
+{"label":"申请单编码","prop":"sqdbm","hasAction":true,"actionType":"url",
+ "actionConfig":"/bsm/html/product-manage/anomalous-event.html?processAnalysisCode={sqdbm}&code={code}&id={abnormal_record_id}"}
+```
+
+点击逻辑（display 页的 `designer.umd.js`，`handleColumnClick`）：
+
+```js
+if (actionType === 'url') { let url = actionConfig; url = Ro(url, row); window.open(url, '_blank') }
+```
+
+- `Ro()` 把 `{字段}` 用**当前行**的值替换，支持 `a.b` 点路径；取不到 / 为 `null` → **空串**；**不做 URL 编码**
+  （值里带 `&`、空格、中文要自己先 `encodeURIComponent`，低代码里没地方写函数就别传这类值）。
+- 空值占位可以留着（`?code=`），接收页把空串当“没传”。
+- 占位符只认**行对象的属性名**（`prop` 同名）；拿不准字段名就读一次行数据
+  （`eval`：`document.querySelector('.el-table').__vueParentComponent.props.data[0]`）。
+- **display 页 HTML 内联了整份 rule**：`/lowcode/display/pc/XXX.html` 里就是
+  `let stringData = {"option":"…","rule":"…"}`。设计器里改完必须**保存/发布**，只点预览不会改到这份 HTML；
+  改完 `fetch` 一次这个 HTML、grep `actionConfig` 就能确认线上到底是什么。
+- 只有 `displayMode:"text"`（默认）走 `span.cell-clickable` 点击；`button` / `link` 是另外的分支，配置项一样。
+
+### 5.2.2 接收页：标准 HSingleTable 页面的最小补丁
+
+MOM 业务页（`main.js` + `page.js`）不读 URL 参数，要自己补。异常事件页实测（2026-12-09）：
+
+1. `setup()` 里先解析参数，**并且清掉默认 `status`**：
+
+```js
+const q = new URLSearchParams(window.location.search)
+const preset = q.get('processAnalysisCode') ? { name: 'processAnalysisCode', value: q.get('processAnalysisCode').trim() }
+  : q.get('code') ? { name: 'code', value: q.get('code').trim() }
+  : q.get('id') ? { name: 'id', value: q.get('id').trim() } : null
+
+const searchForm = ref({
+  status: preset ? '' : '1',   // ← 关键：不清掉“待处理”，已处理的记录会被筛成 0 条
+  batchNum: '',
+  code: preset && preset.name === 'code' ? preset.value : '',
+  processAnalysisCode: preset && preset.name === 'processAnalysisCode' ? preset.value : '',
+  factoryName: '', activityName: '', createTime: [],
+})
+```
+
+2. `buildConditions()` 开头把 preset 加成 `compare: Query.compare.Equal`（`Equal=0`、`Like=1`、`DateRange=12`）；
+   `likeFields` 循环里跳过 preset 字段，避免同字段出现 `Equal` + `Like` 两条。
+3. `defaultFilter = ref(buildConditions())` 不用改：`HSingleTable` 首查会合并
+   `[...调用方条件, ...defaultFilter, ...搜索栏]`，`immediate-refresh` 时就是过滤后的第一屏。
+4. 验证：直接开 `.../anomalous-event.html?processAnalysisCode=DM_Risk_202612010058`，应只剩 1 条；
+   Network 里 `conditions` 带 `compare:0`。
+
+两个坑：
+
+- `searchForm.status` 默认 `'1'`（待处理），而分析报告对应的异常基本已 `已处理`——**不清就是 0 条**。
+- `main.js` 里 `import { App } from './page.js'` **没带版本号**：改完不清缓存会继续跑旧模块，顺手加 `?v=`。
+
 ## 5.3 保存按钮落到哪张表：反查配方
 
 「这个按钮存到哪张表」不要猜表名，按五步走，一般 6~8 次调用能定：

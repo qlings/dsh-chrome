@@ -139,6 +139,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 鉴权：`authFrom:{"key":"m5_token"}` 自动从 localStorage 取令牌加头（值不回显）；带 `typeKey` 时拼成 `Bearer <token>`。
 - 大响应：`saveTo` / `saveToDir` 落盘；只看字段：`shape:true`。批量抓同 URL、不同 body 的接口用 `nameFrom:"字段名"`，文件名会变成 `01_<字段值>.json`，不用事后按顺序反推。
 - `fetch` 只在 `json:true` 或 `shape:true` 时解析 JSON；单个 JSON 超过 300KB 不再随回传（标 `jsonOmitted`），要全文用 `saveTo` 落盘（1.22.0）。
+- **单次读取上限 2,000,000 字符**（`fetch`/`read`/`eval`/`value` 共用 `page.js` 里的 clamp）：超了 `fetch` 标 `truncated`、把响应**另存为 `<saveTo>.partial.txt` 且不覆盖目标文件**。几 MB 的前端 bundle（实测 2.36MB 的 `designer.umd.js`）别硬截，直接 `pwsh Invoke-WebRequest -OutFile` 从本机下完整副本——反查低代码/前端逻辑时经常要 grep 整份 bundle。
 - **不可逆操作先 dry-run**（提交/审批/下单前）：`netBlock patterns:["task_approve"]` → 点提交 → `netBlock op:"hits"` 看真实请求体 → `op:"off"` 再真提交。
 - 生产只读排查：`netBlock` 只登记不发（`dryRun:true` 拦所有写请求），完事 `op:"off"`。
 - 噪声过滤（MOM 门户实测够用）：`ignore:"i18n|weather|UnhandledMsgCount|heartbeat|unReadCount|\\.js\\?|\\.css|favicon"`。
@@ -186,6 +187,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   输出就是 1920×999，不随 DPR/缩放变大；元素截图/局部裁剪同样适用。
 - **缩放≠100% 又想画面完整**：用 `unit:"auto"`（缩放≠100% 时自动临时切 100% 截图，截完恢复原缩放）或 `unit:"zoom100"`（总是先切 100%）。1.30.0 起 auto 不再只是换 css 尺寸——实测 80% 时单换 css 仍会把 1440 内容补到 1800 画布。
 - **缩放≠100% + `unit:"css"` 会截出重复内容**（2026-12-07 实测 80% 缩放：一张 1800×936 的图里同一页面印了 2~3 份）。这种场景一律 `unit:"zoom100"`（或先 `{"action":"zoom","value":1}`），不要用 `css`。
+- **`unit:"auto"` / `"zoom100"` 也会重复**（2026-12-09 实测：80% 缩放 + `clip` 宽 1800 → 临时切到 100% 后文件里同页面印了两份）。切 100% 后视口只剩 1440 CSS 宽，**clip 超出 100% 下的 `innerWidth` 时 CDP 会把超出部分再拼一份**。最稳的路子：先 `{"action":"zoom","value":1}`，再用 `unit:"css"` 按 100% 下的视口宽截（`diag` 看 `视口：1440×…`）。
 - **整屏截图**：不传 `clip` 就是当前视口；1.27.0 起默认 `captureBeyondViewport=false`，减少固定头/吸顶元素拼出来的“重复页头”。
 - **截图超时**：`CDP_TIMEOUT` 会自动退回“不跨视口”再试一次，回执写“已退回视口”；仍失败就等页面稳定/换新标签，别原样连发。
 - **页面缩放**：`{"action":"zoom","value":1}` 还原到 100%（`value` 0.25–5）；`emulate` 的 `width/height` 是缩放前尺寸，1.27.0 会回读 `innerWidth/innerHeight` 并尽量按 CSS 尺寸补偿，回执同时给“请求/实际”。
