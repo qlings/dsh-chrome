@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.31.0）
+# chrome —— 接管本机 Chrome（v1.32.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -17,7 +17,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 1. `{"action":"status"}` —— 桥在不在、扩展版本、队列积压。
 2. `{"action":"diag"}` —— 这个标签能不能 eval、注入的是哪版 page.js（`cs.pageVersion`），以及**视口/DPR/页面缩放**（1.27.0 起）。
-3. `{"action":"tabs"}` —— 目标页在哪个 tabId；后续写操作**都带 tabId**，别靠活动标签。
+3. `{"action":"tabs"}` —— 目标页在哪个 tabId。**所有页面动作（`read`/`fetch`/`eval`/`storage`/`networkLog`/`click`…）不带 tabId 时都落在「当前活动标签」**，而活动标签会被刚 `open` 的新标签、或用户切去的文档页/别的系统抢走（1.32.0 起失败回执会点名「本次执行在哪个标签」）。多标签排查时先看 `▶`，再决定带 `tabId` 还是先 `focus`。
 4. 用户说「三个界面都打开了」而 `tabs` 只有一两个 → **那不是三个标签，是同一个壳页里的三个 iframe**，直接 `{"action":"frames"}`（§3）。
 
 `diag` 回执里有：`视口：1920×999 CSS · 外框 1440×870 · DPR 1.5 · 页面缩放 75%`。
@@ -119,6 +119,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 ```
 
 - 过滤是「先过滤再取最新 N 条」；`unique:true` 去重，`ignore` 排心跳。
+- **只看某个 iframe 的请求：`frame:<id>`**（先 `frames` 拿 id）。实测 MOM 门户一次 938 条收窄到 113 条，不用再靠行首 `f171` 肉眼筛；和 `filter`/`unique`/`ignore` 可以叠用。
 - `networkDetail` 的 `filter` 默认**子串匹配**，`routeActivity/query` 会连 `queryActivityInfo` 一起命中：用 `match:"path"`（忽略 query 的路径相等）或 `match:"regex"`；命中多条时回执会列候选，`index` 就在**filter 命中集合**里数（0=最新，1.19.0 起候选的 index 可直接回传）。
 - 行尾 `#xxx` 是 CDP 的 requestId；`#f101:p34` 是页面探针行的 id（`f101` 是帧号，`p34` 是该帧内的序号）。探针行也认三种写法：`networkDetail({requestId:"p34"})`（同名只在一个帧里时才安全）、`{requestId:"f101:p34"}`、`{requestId:"p34",frame:101}`。**同一个 `p34` 在每个帧都会各有一条**，跨帧同名会报 `MULTI_MATCH` 并列出候选，不猜。
 - **顶层帧也带前缀（1.25.0）**：顶层探针行显示成 `#f0:p4`，以前是裸 `p4`。照裸 `p4` 手写成 `f4:p4` 会拿到 f4 里那条**完全不同的请求**（2026-12-01：`#p4` 是顶层 `menu_role_tree`，写成 `f4:p4` 拿到 f4 的 `GET /api/v1/bi/weather`）。现在 `networkDetail` 回执会写「帧：… · 探针 id f0:p4」，同号在别帧也有时还会列候选提醒。
@@ -133,7 +134,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - **刚接管的标签抓不到历史请求**：探针是注入之后才开始记录的，页面在注入前发出的请求不会有（尤其是一个开了很久、早加载完的门户页）。接管现成页面时先点一次「刷新」或触发一次查询（或直接 F5）再抓，别一上来就判定接口没发。
 - 401 先看页面自己的请求头：很多后台只收 POST，GET 会被网关直接 401。
 - **4xx + `text/html` 不等于接口不存在**：内网网关超时（常见 15s）也会返回 404 HTML「Sorry, Page Not Found」；先看耗时（行尾 `15012ms` 就是它）再判断。真要确认"接口通不通/报文对不对"，见 `references/mom-backend.md` 的「裸 socket 探测」——浏览器改不了 `Content-Length`/`Host`，这类问题必须用本机 pwsh 发原始 HTTP。
-- 在页面上下文发请求：`fetch`（cookie 自动带、相对地址按当前帧解析）。
+- 在页面上下文发请求：`fetch`（cookie 自动带、相对地址按当前帧解析）。**它跑在「执行标签」的页面里**：不传 `tabId` 就是活动标签——若活动标签是别的站（文档页/新开的标签），这请求就成了跨站请求、报 `Failed to fetch`，`authFrom` 也会读到那个站的 localStorage（`m5_token` 为空）。1.32.0 起失败回执会写「执行页：标签 #…《…》URL」，先看这一行再判断是不是 CORS。
   `body` 传对象会自动 JSON 化并补头；**传 JSON 字符串** 1.16.0 起也会识别并补 `Content-Type`。
 - **跨域会被 CORS 挡**：`fetch` 在页面上下文执行，目标与页面不同源（不同域名/**不同端口**，例如 MOM 的 3500 Dapr 网关 vs 7077 门户）时浏览器直接回 `Failed to fetch`，跟接口通不通无关。这类内部接口用 `pwsh Invoke-WebRequest` 从本机直连（判据见 `references/mom-backend.md` §9），或把测试页建在同源下。
 - 鉴权：`authFrom:{"key":"m5_token"}` 自动从 localStorage 取令牌加头（值不回显）；带 `typeKey` 时拼成 `Bearer <token>`。
@@ -338,6 +339,8 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | `references/screenshot-save.md` | 截图参数矩阵、saveTo 支持范围、像素/缩放、残影处理 |
 | `references/tables-dialogs.md` | 表格 rows/tables、行内按钮、Teleport 浮层、disabled 排查 |
 | `references/full-1.15.0.md` | 完整旧版说明书（含 netBlock、tabEvents、sourceSearch、CDP 细节） |
+
+**ESB / Node-RED 流程（`/flow/` 设计器）不在这一份里**：那是独立 SPA，`read`/`outline` 读不出节点，`fetch` 又要先落到 7077 的标签上。单条流程排查（`GET /flow/flow/<flow_id>`）和批量备份配方见 skill `esb-interface-backup`。
 
 ## 12. MOM 低代码页面（做到可预览）与 BI SQL 雷区
 

@@ -163,11 +163,20 @@ async function viaInject(tabId, func, args, world, timeoutMs, frameId) {
     // 「这个页面不让注入扩展脚本」，排查方向直接被带到 CSP 上——2026-11-27 在
     // MOM 审批页点完「同意」触发 goBack 跳转后，对旧 frameId 调 outline 就中了这一枪。
     if (/No frame with id|Frame .*(?:not found|removed|detached)|frame .*was removed/i.test(msg)) {
+      // 2026-12-09：多标签时这条错误常常不是「页面跳转」，而是动作落到了另一个标签上
+      // （当时活动标签是一个腾讯文档页，对门户的 frame=27 报 FRAME_STALE）。
+      // 回执里带上实际执行标签的标题/URL，才能一眼看出打错了标签。
+      let where = ''
+      try {
+        const t = await chrome.tabs.get(tabId)
+        if (t) where = `（本次执行在标签 #${tabId}《${String(t.title || '(无标题)').slice(0, 40)}》${String(t.url || '').slice(0, 120)}）`
+      } catch { /* 标签已关就只报 id */ }
       return {
         ok: false,
         errorCode: ERR.FRAME_STALE,
-        error: `frame ${frameId == null ? '(未指定)' : frameId} 已经不存在了：${msg}。` +
-          'iframe 里的页面一跳转，frameId 就变了（旧编号作废）。先 action=frames 重新拿帧表再操作。',
+        error: `frame ${frameId == null ? '(未指定)' : frameId} 已经不存在了：${msg}。${where}` +
+          'iframe 里的页面一跳转，frameId 就变了（旧编号作废）；多标签时还可能是打到了另一个标签。' +
+          '先 action=frames 重新拿帧表，必要时带 tabId 再操作。',
       }
     }
     if (/No tab with id/i.test(msg)) {

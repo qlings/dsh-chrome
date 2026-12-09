@@ -2,6 +2,21 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.32.0 改了什么（一次「备品备件入库是否调 ESB」的排查：打错标签、fetch 误判、文档缺口）
+
+任务：在 MOM 门户里核对备品备件入库页与 ESB 流程 `EAM_NC_OutApply`，判断入库会不会给 ESB 发请求、申请类型为什么没传给 WMS。全程只读。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| 动作打到了别的标签上 | 活动标签被一个腾讯文档页抢走：同一条 `fetch('/flow/flow/…')` 报 Failed to fetch、`authFrom` 说 `m5_token` 是空的、`read frame=27` 报 FRAME_STALE——三条回执都只有错误本身，看不出「打错标签」，白排查一轮 | 失败回执点名「执行页：标签 #id《标题》URL」：`fetch`/`replay` 的 authFrom 缺失、`fetch` 失败分支、扩展侧 FRAME_STALE 都补上；并提示「不带 tabId 的动作一律落活动标签，先 tabs 再操作」 |
+| `Failed to fetch` 只往跨端口 CORS 上引 | 实际是「执行页跨站」（门户页在、请求却从文档页发出），按旧提示会去查 3500 网关 | 提示先给执行页，再按四类排：跨站/跨端口、活动标签不是目标站、CSP `connect-src`、网络不通；同源同站仍失败才用 `pwsh Invoke-WebRequest` 直连 |
+| `sourceSearch` 回执自相矛盾 | 出现「在 106/106 个脚本里搜」+「扫过 80 个」——page 侧清单只留前 80 条 | 计数一律用 `scanned`，清单被截断时注明「清单只列前 80」 |
+| 文档缺口 | `networkLog` 的 `frame` 过滤、活动标签语义、ESB 设计器读法都没写，靠现场试出来 | SKILL §0/§4 补：`networkLog frame:<id>`、活动标签规则、`/flow/` 流程要用 `eval fetch /flow/flow/<id>`（并指向 skill `esb-interface-backup`） |
+
+自测：`node --check` 过 `lib/extra.js`、`extension/executor.js`、`extension/page.js`、`lib/index.js`；`node --test tests/*.test.mjs` 全过。
+
+升级注意：改了 `lib/extra.js`（宿主侧，**重启 DSH 生效**）、`extension/executor.js`（重载扩展 + 页面 F5）、`SKILL.md`；`package.json`/`manifest.json`/`page.js`/`lib/index.js` 随版本号变更。
+
 ## 1.31.0 改了什么（一次「MES 接口文档」任务：截图重复内容、CORS、空缓冲、0 字正文）
 
 任务：在 MOM（河北东丽 5.0.x）上核对组织机构/人员的查询与修改接口，产出对外接口文档；全程只读。
