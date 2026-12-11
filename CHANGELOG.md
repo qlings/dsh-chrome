@@ -15,11 +15,12 @@
 | `diag` 对 content script 缺失一律建议 F5 | 当前页是开着未保存流程的设计器，F5 会丢现场；只能绕开提示 | `executor.js` verdict、`lib/actions.js` 的 `NO_CONTENT_SCRIPT`、`diag` 回执统一改成：普通页可按 F5；设计器/低代码页有未保存内容时不要 F5，先用 eval（页面世界） |
 | `unit:"css"` 在非 100% 缩放下重复拼图 | 80% 缩放 + `unit:"css"` 截出 1800×936 里印了两份，只能重拍 `zoom100`；只给事后 warning | `screenshot` 的 `unit:"css"` 和 `auto` 一样：缩放≠100% 时自动临时切 100% → 截图 → 恢复；回执标 `autoCssZoom` 说明；有临时切 100% 时不再报重复 warning |
 
-自测：`node --check` 过 `extension/page.js`、`extension/executor.js`、`lib/actions.js`、`lib/index.js`；`node --test tests/*.test.mjs` 全过；
-重载扩展后在普通页冒烟 `eval` 末尾带分号的 IIFE（应成功）与 `screenshot unit:"css"`（80% 缩放应只出一份、回执带 autoCssZoom）。
+自测：`node --check` 过 `extension/page.js`、`extension/executor.js`、`lib/actions.js`、`lib/index.js`；`node --test tests/*.test.mjs` 16 个文件全过（新增 eval 尾分号、screenshot css 自动切 100% 用例）；
+重载扩展后在普通页冒烟 `eval` 末尾带分号的 IIFE（已成功）；`screenshot css` 的宿主侧逻辑由单测覆盖，实际截图待重启 DSH 后验证。
 `node-red-flow-edit` 为纯 skill，不需要重启。
 
-升级注意：改了 `extension/page.js`、`extension/executor.js`（**重载扩展 + 页面 F5**）、`lib/actions.js`、`lib/index.js`（宿主侧，**重启 DSH 生效**）、`SKILL.md`、`CHANGELOG.md`；新增 skill `node-red-flow-edit`（无需重启）。宿主侧生效前，`codeFromFile` 自动去尾分号、`diag` 防 F5 提示、`screenshot css` 自动切 100% 都不会生效。
+升级注意：改了 `extension/page.js`、`extension/executor.js`（**重载扩展 + 页面 F5**）、`lib/actions.js`、`lib/index.js`（宿主侧，**重启 DSH 生效**）、`SKILL.md`、`CHANGELOG.md`；新增 skill `node-red-flow-edit`（无需重启）。
+`codeFromFile` 自动去尾分号是扩展侧，已随扩展重载生效；`screenshot css` 自动切 100% 是宿主侧，重启前仍走旧逻辑。
 
 ## 1.34.0 改了什么（一次「BOM 同步接口」排查：调试报文、unique id、sourceSearch 漏扫、schema）
 
