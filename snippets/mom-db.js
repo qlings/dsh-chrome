@@ -7,8 +7,11 @@
  *   await __db.distinct('v_lim_process_cp','insp_source_name')
  *   await __db.one("select * from v_lim_process_cp limit 1")
  *   await __db.tables('%work_order%')             // 表清单（一条语句一个 like，or 会 502）
+ *   await __db.tablesFull('%bom%')                // 表清单 + schema（MOM v5 常在 hiamom，不是 public）
+ *   await __db.schemas()                          // 有哪些业务 schema
  *   await __db.comments('bsm_work_order_activity') // 字段中文注释：定表最快的一步
  *   await __db.columns('bsm_work_order_activity')  // 列名 + 类型（空表也能列）
+ *   await __db.columns('bsm_pm_bom_info','hiamom') // 指定 schema，避免同名表混在一起
  *
  * 只做查询（POST /api/v1/bi/querydata）。建视图/改数据请显式用 __db.query('create view ...')，
  * 并自己确认影响与回滚；默认不重试写操作。
@@ -93,31 +96,55 @@
     return rows.map((x) => x.tablename)
   }
 
+  // 1.34.0：表清单 + schema。MOM v5 业务表常在 hiamom，public 里查不到；
+  // pg_tables 只有 tablename，同名表跨 schema 会混，所以单独给一个 tablesFull。
+  const tablesFull = async (like) =>
+    query(
+      'select n.nspname as schemaname, c.relname as tablename ' +
+        'from pg_class c join pg_namespace n on n.oid = c.relnamespace ' +
+        "where c.relkind in ('r','v') and c.relname like " + q(like) +
+        " and n.nspname not in ('pg_catalog','information_schema') " +
+        'order by 1,2'
+    )
+
+  const schemas = async () =>
+    query(
+      "select nspname from pg_namespace where nspname not in ('pg_catalog','information_schema','pg_toast') order by 1"
+    )
+
   // 字段中文注释：__db.comments('bsm_work_order_activity')。
   // 按 relname 等值 join pg_description 实测可用（pg_class like 全表扫描才容易被重置）；
-  // 比 select * limit 1 靠字段名猜语义可靠得多。
-  const comments = async (rel) =>
-    query(
-      'select a.attname, d.description from pg_description d ' +
+  // 比 select * limit 1 靠字段名猜语义可靠得多。第二个参数可限定 schema。
+  const comments = async (rel, schema) => {
+    const schemaFilter = schema ? ' and n.nspname = ' + q(schema) : ''
+    return query(
+      'select n.nspname as schema, a.attname, d.description from pg_description d ' +
         'join pg_class c on c.oid = d.objoid ' +
+        'join pg_namespace n on n.oid = c.relnamespace ' +
         'join pg_attribute a on a.attrelid = c.oid and a.attnum = d.objsubid ' +
-        'where c.relname = ' + q(rel) + ' and d.description is not null ' +
+        'where c.relname = ' + q(rel) + schemaFilter + ' and d.description is not null ' +
         'order by a.attnum'
     )
+  }
 
   // 列名 + 类型：__db.columns('bsm_work_order_activity')。走 pg_attribute，空表也能列。
-  const columns = async (rel) =>
-    query(
-      'select a.attname as name, format_type(a.atttypid, a.atttypmod) as type from pg_attribute a ' +
+  // 第二个参数可限定 schema（hiamom 等）。
+  const columns = async (rel, schema) => {
+    const schemaFilter = schema ? ' and n.nspname = ' + q(schema) : ''
+    return query(
+      'select n.nspname as schema, a.attname as name, format_type(a.atttypid, a.atttypmod) as type ' +
+        'from pg_attribute a ' +
         'join pg_class c on c.oid = a.attrelid ' +
-        'where c.relname = ' + q(rel) + ' and a.attnum > 0 and not a.attisdropped ' +
+        'join pg_namespace n on n.oid = c.relnamespace ' +
+        'where c.relname = ' + q(rel) + schemaFilter + ' and a.attnum > 0 and not a.attisdropped ' +
         'order by a.attnum'
     )
+  }
 
-  window.__db = { query, count, distinct, one, tables, comments, columns, guard }
+  window.__db = { query, count, distinct, one, tables, tablesFull, schemas, comments, columns, guard }
   return {
     ok: true,
     helper: 'window.__db',
-    methods: ['query', 'count', 'distinct', 'one', 'tables', 'comments', 'columns', 'guard'],
+    methods: ['query', 'count', 'distinct', 'one', 'tables', 'tablesFull', 'schemas', 'comments', 'columns', 'guard'],
   }
 })()

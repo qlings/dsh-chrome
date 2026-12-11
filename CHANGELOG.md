@@ -2,6 +2,23 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.34.0 改了什么（一次「BOM 同步接口」排查：调试报文、unique id、sourceSearch 漏扫、schema）
+
+任务：核对 MOM（`219.129.104.18`）产品 BOM 新增/编辑接口，并从 ESB `BOMAdd` 的调试窗口取出 ERP 最近一次 14 行报文与合并后 9 行，定位「同物料多次出现被合并 / 主表失败仍插子表」。全程只读。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| 调试窗口的完整报文拿不到 | 调试行只显示 `array[14]`/`object`；`eval` 里 `.click()` 复制按钮不触发，工具也没有剪贴板动作 | `click` 新增 `captureClipboard:true`：点击前 hook `navigator.clipboard.writeText` / `document.execCommand('copy')`，回执带 `clipboard`；配合 `esb-interface-backup` §2.2 的「第二个复制按钮（fa-clipboard）+ index:1」配方 |
+| `networkLog unique` 的 `#id` 不是最新 | 折叠行显示 `#8052.150`（09:12），最新是 `#8052.357`（09:28）；按回执 id 去 `networkDetail` 取到的是最早那条报文 | `uniqueRows` 合并时把 `id/rid` 更新为最新，`firstId` 留第一条；测试补断言；schema/SKILL 同步 |
+| `sourceSearch` 0 命中误判 | 页面 110 个脚本，默认只扫 80 个；目标 `sequenceNumber` 在没扫到的 `node-content.js` 里，回执却写「命中 0 处」 | 首批 0 命中时自动补扫到 200 个并提示「已自动补扫」；扫完仍 0 命中明说「已扫完全部 N 个」；SKILL 补「0 命中先看扫了多少」 |
+| `read frame=0` 被自动下沉 | 门户壳页正文少，`read` 自动改读正文更长的 Node-RED iframe，读到的不是指定帧 | `read` 新增 `sink:false`，强制读本帧、不下沉；SKILL §1 同步 |
+| 3500 不通时只会 pwsh 直连 | 外网直连 Dapr 3500 返回 502，但 7077 门户同源可代理 `/api/v1` | SKILL 补「7077 同源网关 + authFrom，moduleCode 常可省」；`mom-backend` 同步 |
+| MOM 表在 `hiamom`，`public` 查不到 | `information_schema.columns where table_schema='public'` 返回空；手写 `pg_class`/`pg_namespace` 才发现 | 片段 `mom-db` 新增 `tablesFull/schemas`，`columns/comments` 支持第二个 `schema` 参数；`mom-database-ops` 补 schema 发现 |
+
+自测：`node --check` 过 `extension/page.js`、`extension/netlog.js`、`lib/actions.js`、`lib/extra.js`、`lib/index.js`、`snippets/mom-db.js`；`node --test tests/*.test.mjs` 16 个测试文件全过；`mom-db` 片段在已登录 MOM 页冒烟（`tablesFull('%bom%')` 返回 `hiamom`、`columns('bsm_pm_bom_info','hiamom')` 正常）。
+
+升级注意：改了 `extension/page.js`、`extension/netlog.js`（**重载扩展 + 页面 F5**）、`lib/actions.js`、`lib/extra.js`、`lib/index.js`（宿主侧，**重启 DSH 生效**）、`snippets/mom-db.js`（同步 `~/.dsh/chrome/snippets/`）、`SKILL.md`；`package.json`/`manifest.json` 随版本号变更。宿主侧生效前，`click captureClipboard`、`read sink:false`、`sourceSearch` 自动补扫、`unique` 最新 id 都不会生效。
+
 ## 1.33.0 改了什么（一次「LIMS 检验项分值」低代码任务：大结果落盘、导出验证、截图缩放）
 
 任务：在 MOM 低代码平台做「检验项分值维护」「车间检验分值统计」两个页面，中间要用 `eval saveTo` 导出 206 个页面规则，并点页面「导出」验证下载。

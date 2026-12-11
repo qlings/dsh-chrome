@@ -16,7 +16,7 @@
 
   // 页面世界拿不到 chrome.runtime，版本只能手写；升级时与 manifest.json 的 version 同步。
   // 每次发布都跟着升：否则 diag 会一直提示「页面脚本是旧版，按 F5」。
-  const PAGE_VERSION = '1.33.0'
+  const PAGE_VERSION = '1.34.0'
 
   /* ------------------------------ 帧作用域 ------------------------------
    * 同源 iframe 在门户类页面里是常态（壳页 + 业务 iframe）：以前 read/click/
@@ -95,7 +95,7 @@
         try { el = item.doc.querySelector(opts.selector) } catch { el = null }
         if (el) { picked = { el, doc: item.doc, frame: item.frame }; break }
       }
-    } else if (docs.length > 1) {
+    } else if (docs.length > 1 && opts.sink !== false) {
       const topText = String((document.body && document.body.innerText) || '')
       if (topText.length < 300) {
         let best = null
@@ -488,26 +488,67 @@
       }
     }
 
+    // 1.34.0：复制按钮用。点击前 hook 剪贴板，点击后把捕获到的文本带回。
+    // 仍然走页面 click（会先派发 mouseover/mousedown/mouseup），hover 才显示的复制按钮也能触发。
+    const wantClipboard = opts.captureClipboard === true
+    const clipboard = []
+    let restoreClipboard = null
+    if (wantClipboard) {
+      try {
+        const doc = el.ownerDocument || document
+        const win = doc.defaultView
+        const nav = win && win.navigator
+        const origWriteText = nav && nav.clipboard && nav.clipboard.writeText
+        if (origWriteText) {
+          nav.clipboard.writeText = (t) => { clipboard.push(String(t)); return Promise.resolve() }
+        }
+        const origExec = doc.execCommand && doc.execCommand.bind(doc)
+        if (origExec) {
+          doc.execCommand = (cmd, ...rest) => {
+            if (String(cmd).toLowerCase() === 'copy') {
+              const ae = doc.activeElement
+              const v = ae && (ae.value !== undefined ? ae.value : ae.textContent)
+              if (v != null && String(v) !== '') clipboard.push(String(v))
+            }
+            return origExec(cmd, ...rest)
+          }
+        }
+        restoreClipboard = () => {
+          try { if (origWriteText) nav.clipboard.writeText = origWriteText } catch (e) { /* 页面禁写就保持原样 */ }
+          try { if (origExec) doc.execCommand = origExec } catch (e) { /* 同上 */ }
+        }
+      } catch (e) { /* 页面禁写 navigator 时忽略，不影响点击 */ }
+    }
+
     const attemptsMax = Math.max(1, Math.min(5, Number(opts.retry) || 1) + 1)
     let attempts = 0
     let verified = null
-    for (let i = 0; i < attemptsMax; i++) {
-      const before = snapshotOf(el)
-      el.scrollIntoView({ block: 'center', inline: 'center' })
-      el.focus({ preventScroll: true })
-      el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true }))
-      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
-      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }))
-      el.click()
-      attempts++
-      if (!opts.expect) break
-      const ok = waitForExpect(el, opts.expect, 600 + i * 300)
-      if (ok) { verified = true; break }
-      verified = false
-      // 点击丢了的常见原因：动画期间行高变化、元素被重排。等一下再试。
-      busyWait(200)
+    try {
+      for (let i = 0; i < attemptsMax; i++) {
+        const before = snapshotOf(el)
+        el.scrollIntoView({ block: 'center', inline: 'center' })
+        el.focus({ preventScroll: true })
+        el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true }))
+        el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+        el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }))
+        el.click()
+        attempts++
+        if (!opts.expect) break
+        const ok = waitForExpect(el, opts.expect, 600 + i * 300)
+        if (ok) { verified = true; break }
+        verified = false
+        // 点击丢了的常见原因：动画期间行高变化、元素被重排。等一下再试。
+        busyWait(200)
+      }
+    } finally {
+      if (restoreClipboard) restoreClipboard()
     }
     const out = { ok: true, clicked: info, how: found.how, attempts, url: location.href }
+    if (wantClipboard) {
+      out.clipboard = clipboard.length ? clipboard[clipboard.length - 1] : ''
+      out.clipboardCount = clipboard.length
+      out.clipboardCaptured = clipboard.length > 0
+    }
     if (found.autoVisible) out.autoVisible = true   // 多匹配但只有一个可见：告诉调用方这是自动选的
     if (found.matched != null) out.matched = found.matched   // selector 命中几个，让人能判断有没有歧义
     if (verified === false) {

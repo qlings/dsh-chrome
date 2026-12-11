@@ -104,11 +104,11 @@ console.log('7) 默认值与上限')
 console.log('8) unique：按 method+url 去重，只留最后一次（1.15.0）')
 {
   const rows = [
-    row(1, 'http://x/im/v1/stockOut/page'),
-    row(2, 'http://x/heartbeat'),
-    row(3, 'http://x/im/v1/stockOut/page'),
-    row(4, 'http://x/im/v1/stockIn/page'),
-    row(5, 'http://x/heartbeat'),
+    row(1, 'http://x/im/v1/stockOut/page', { id: 'req-1' }),
+    row(2, 'http://x/heartbeat', { id: 'req-2' }),
+    row(3, 'http://x/im/v1/stockOut/page', { id: 'req-3' }),
+    row(4, 'http://x/im/v1/stockIn/page', { id: 'req-4' }),
+    row(5, 'http://x/heartbeat', { id: 'req-5' }),
   ]
   const r = selectRows(rows, { unique: true })
   ok(r.rows.length === 3, '5 条合成 3 个接口', r.rows.map((x) => x.url))
@@ -117,6 +117,8 @@ console.log('8) unique：按 method+url 去重，只留最后一次（1.15.0）'
   const hb = r.rows.find((x) => x.url.endsWith('heartbeat'))
   ok(hb.repeat === 2, '次数记在 repeat', hb.repeat)
   ok(hb.ts === 1005 && hb.firstTs === 1002, '留最后一次的时间 + 首次时间', { ts: hb.ts, firstTs: hb.firstTs })
+  ok(hb.id === 'req-5', 'unique 折叠行保留最新 requestId（1.34.0）', hb.id)
+  ok(hb.firstId === 'req-2', 'firstId 留第一条的 requestId', hb.firstId)
   // 不同 method 同 URL 不算同一个接口
   const m = selectRows([row(1, 'http://x/a'), { ...row(2, 'http://x/a'), method: 'GET' }], { unique: true })
   ok(m.rows.length === 2, 'method 不同不合并')

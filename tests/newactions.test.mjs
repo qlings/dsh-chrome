@@ -55,6 +55,15 @@ const bridge = {
       // scanned（多应用/遍历计数），把 vue 调用误判成 sourceSearch。
       // 现在按 sourceSearch 体内独有的调用识别（箭头函数 toString 不带变量名）。
       if (code.includes('sourceSearchPageFn') || code.includes('getEntriesByType')) {
+        if (code.includes('__auto__')) {
+          return {
+            ok: true, tab, type: 'object',
+            value: {
+              scripts: 30, scanned: 30, hits: 0, attempted: 30, autoExpanded: true,
+              failed: [], skipped: 0, skippedList: [], matches: [],
+            },
+          }
+        }
         return {
           ok: true, tab, type: 'object',
           value: {
@@ -133,6 +142,12 @@ console.log('3) sourceSearch：命中按 chunk + 偏移给上下文，且自动�
 
   // 1.21.0：候选超出上限要列出「还有哪些没扫」
   ok(/还有 4 个没扫/.test(r.message), '跳过的脚本要说清楚', r.message.split('\n').find((l) => l.includes('没扫')))
+
+  // 1.34.0：0 命中自动补扫，且扫完要明说，别再让人误判「没这段逻辑」
+  const auto = await show('sourceSearch', { needle: '__auto__' })
+  ok(/已自动补扫/.test(auto.message), '0 命中自动补扫有提示', auto.message.split('\n').slice(0, 4))
+  ok(/已扫完全部 30 个脚本/.test(auto.message), '扫完 0 命中要明说', auto.message.split('\n').find((l) => l.includes('已扫完')))
+  ok(auto.lastParams && auto.lastParams.maxChars === 0, 'sourceSearch 仍然 maxChars:0 取全量结果')
 }
 
 console.log('4) vue：组件名/方法/data 键/pick 值')

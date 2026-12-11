@@ -103,6 +103,16 @@ export function uniqueRows(rows) {
     prev.repeat = (prev.repeat || 1) + (row.repeat || 1)
     prev.firstTs = prev.firstTs || row.ts
     prev.ts = row.ts
+    // 1.34.0：折叠行要能直接拿去 networkDetail / replay，所以 id/rid 必须指向**最新**一次；
+    // 以前保留第一条的 id，回执写「只留最后一次」，但按 id 取到的是最早那条的报文。
+    if (row.id != null) {
+      if (prev.id != null && prev.id !== row.id) prev.firstId = prev.firstId || prev.id
+      prev.id = row.id
+    }
+    if (row.rid != null) {
+      if (prev.rid != null && prev.rid !== row.rid) prev.firstRid = prev.firstRid || prev.rid
+      prev.rid = row.rid
+    }
     if (row.body) prev.body = row.body
     if (row.requestHeaders) prev.requestHeaders = row.requestHeaders
     if (row.headers) prev.headers = row.headers
@@ -111,7 +121,7 @@ export function uniqueRows(rows) {
   }
   const out = Array.from(map.values())
   for (const row of out) {
-    if (row.repeat === 1) { delete row.repeat; delete row.firstTs }
+    if (row.repeat === 1) { delete row.repeat; delete row.firstTs; delete row.firstId; delete row.firstRid }
   }
   return out
 }

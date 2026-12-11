@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.33.0）
+# chrome —— 接管本机 Chrome（v1.34.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -37,7 +37,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   - `mom-menu-stats.js` —— 按菜单编码批量取数：`__menuData(code,title,link)`，以及分批续跑的 `localStorage.__all` + cursor 模式。
   - `mom-page-probe.js` —— 业务页体检：URL 参数 / `window.PAGECODE` / 实际调过的 `/api/v1/…` / 根组件 / **page.js 读不读 URL 参数**（`GetQueryString` 命中）。查「能不能靠地址带筛选」先跑它，省三次 fetch（1.25.0）。
   - `mom-lowcode-page.js` —— MOM v5 低代码页面助手（1.33.0）：`__lc.savePage({code,name,module,rule})` 只保存草稿并返回**设计器预览地址**（不发布）；`__lc.table/tabs/dialog/hourCol/col/row/input/buttons` 生成表格/页签/弹层/红色超时列；`__lc.q(sql)` 只读取数；`__lc.fc()` 列出页面/弹窗的 form-create 字段与 formData；1.33.0 新增 `__lc.field()`（字段定义）、`__lc.createModel()`（add→addList→createmodel 建模型/生成表）、`__lc.masterDetail()`（主表行点击→子表字段映射）、`__lc.importButton()`（表格导入按钮）。配合 skill `mom-lowcode-page-preview` 用。
-- `mom-db.js` —— MOM BI 只读查询助手（1.30.0）：`__db.query/count/distinct/one`，外加定表用的 `__db.tables('like 模式')` / `__db.comments('表名')`（字段中文注释）/ `__db.columns('表名')`（空表也能列字段）；带连接重置、42P01、42703 的排查提示。配合 skill `mom-database-ops` 用。
+- `mom-db.js` —— MOM BI 只读查询助手（1.30.0，1.34.0 加 schema）：`__db.query/count/distinct/one`，外加定表用的 `__db.tables('like 模式')` / `__db.tablesFull('like 模式')`（带 schema）/ `__db.schemas()` / `__db.comments('表名','schema?')`（字段中文注释）/ `__db.columns('表名','schema?')`（空表也能列字段）；带连接重置、42P01、42703 的排查提示。配合 skill `mom-database-ops` 用。
   - `dms-api.js` / `nr-list.js` / `nr-export.js` —— MOM 指标管理、Node-RED 导流程。
 - 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
 
@@ -71,7 +71,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 长文本：`value`（`maxChars:0` 全文、`saveTo` 落盘）；`read` 分页按回执的 offset 接着读。
 - `wait time:N` 是「纯等 N 秒」：宿主按 N 给预算（1.24.0 修；以前 23 秒就被判 `COMMAND_TIMEOUT`），别和 `timeoutMs` 混着用。
 - **落盘的大 JSON 别直接 `read`**：`read` 每行只回 2000 字，单行几千字的接口响应根本看不完。落盘时 `.json` 会自动缩进，再按字段用脚本（python/node）解析。
-- `read` 会「下沉」：传了 `frame` 但那帧正文太少（<300 字）时，它会改读它下面正文最长的子 iframe，回执会写「自动下沉到 iframe…」。**看到这句就别把这段正文当成你指定的那帧**，要读本帧自身就传 `selector` 收窄。
+- `read` 会「下沉」：传了 `frame` 但那帧正文太少（<300 字）时，它会改读它下面正文最长的子 iframe，回执会写「自动下沉到 iframe…」。**看到这句就别把这段正文当成你指定的那帧**，要读本帧自身就传 `selector` 收窄，或加 `sink:false`（1.34.0）强制读本帧、不下沉。
 - `read` 回「正文 0 字」但 `outline` 明明列出了元素：先 `screenshot` 确认页面真的渲染了（业务 iframe 偶发这种情况），别连着重复 read；同时用 `frames` 核对读的是不是目标帧。
 
 ## 2. 定位与操作
@@ -85,6 +85,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | 禁用元素 | 1.16.0 起直接报 `ELEMENT_DISABLED`，不再假装点成功；确要硬点加 `force:true` |
 | 浮层/下拉 | 选择器加 `:not([style*="display: none"])`，或先筛可见元素再给 ref |
 | 配置类任务（建对象/改配置） | **优先走页面自身的 REST**（`eval` 里同源 `fetch` + 登录态），保存后回 UI 列表核对；比在隐藏 iframe 里点 Element Plus 表单稳得多 |
+| 复制按钮（剪贴板） | `click` 加 `captureClipboard:true`（1.34.0）：点击后回执带 `clipboard`，明细里也有一份。Node-RED 调试窗口的复制按钮见 skill `esb-interface-backup` §2.2 |
 
 **disabled 的正确解法**：先满足前置条件（表格先选中一行、勾选一条），或 `vue` + `call` 调组件方法；不要 `el.disabled=false` 后 `click()`——Vue 不认，弹窗不会开。
 
@@ -126,6 +127,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - **顶层帧也带前缀（1.25.0）**：顶层探针行显示成 `#f0:p4`，以前是裸 `p4`。照裸 `p4` 手写成 `f4:p4` 会拿到 f4 里那条**完全不同的请求**（2026-12-01：`#p4` 是顶层 `menu_role_tree`，写成 `f4:p4` 拿到 f4 的 `GET /api/v1/bi/weather`）。现在 `networkDetail` 回执会写「帧：… · 探针 id f0:p4」，同号在别帧也有时还会列候选提醒。
 - **回执行尾的 `1234ms` 是耗时**（慢请求或 4xx 才显示），行首的 `[15:26:30.630]` 是**请求发起**时刻，不是返回时刻。`networkDetail` 里会明写「耗时/起/止」。判断"接口不存在还是网关超时"必须先看耗时：15s 左右 → 网关超时页，不是接口没了。
 - `unique`/`collapse` 折叠出来的 `×2` 可能是**隔了几分钟的两次点击**，行尾会带上首尾时刻 `（15:23:46 / 15:26:30）`，别当成重复请求。
+- **`unique:true` 的折叠行，`#id` 指向最后一次请求（1.34.0 修）**：以前保留第一条的 id，回执写「只留最后一次」，但拿去 `networkDetail` 取到的是最早那条报文（2026-12-11 实测 `#8052.150` 是 09:12 的，最新是 09:28 的 `#8052.357`）。现在折叠行的 id/rid 会更新到最新，`firstId` 留第一条；要逐条看仍用 `collapse:false`。
 - **探针行的响应体**：正常 200 默认不记（隐私/内存口径）；**4xx/5xx 会自动记前 2000 字**（1.21.0 起），所以网络报错的错误正文通常直接就有。要连 200 的响应体也记：先 `window.__dshProbeRespLimit = 2000` 再复现一次，或用 `fetch` 直接打这个接口。
 - `networkDetail` 支持 `saveTo`（响应体全文落盘，JSON 自动缩进）；`replay` 也支持 `saveTo`。
 - 探针默认只记**前 1200 字**请求体（`postDataTruncated`，原长看 `postDataLength`）；**上限可调**：复现前在页面里设 `window.__dshProbeBodyLimit = 20000`（0=不记，最大 20000），再操作一次就能抓到完整报文。响应体默认不记；replay 遇到截断会直接拒绝（`REPLAY_INCOMPLETE`）——要完整就调大上限后重新复现，或显式传 `body`。
@@ -138,6 +140,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 在页面上下文发请求：`fetch`（cookie 自动带、相对地址按当前帧解析）。**它跑在「执行标签」的页面里**：不传 `tabId` 就是活动标签——若活动标签是别的站（文档页/新开的标签），这请求就成了跨站请求、报 `Failed to fetch`，`authFrom` 也会读到那个站的 localStorage（`m5_token` 为空）。1.32.0 起失败回执会写「执行页：标签 #…《…》URL」，先看这一行再判断是不是 CORS。
   `body` 传对象会自动 JSON 化并补头；**传 JSON 字符串** 1.16.0 起也会识别并补 `Content-Type`。
 - **跨域会被 CORS 挡**：`fetch` 在页面上下文执行，目标与页面不同源（不同域名/**不同端口**，例如 MOM 的 3500 Dapr 网关 vs 7077 门户）时浏览器直接回 `Failed to fetch`，跟接口通不通无关。这类内部接口用 `pwsh Invoke-WebRequest` 从本机直连（判据见 `references/mom-backend.md` §9），或把测试页建在同源下。
+- **3500 不通时先试 7077 同源网关**：MOM 门户的 `/api/v1/...` 与页面同源，`fetch` + `authFrom:{"key":"m5_token","typeKey":"m5_tokenType"}` 可直接调，不受 CORS；`moduleCode` 多数接口可不传（2026-12-11 在 `219.129.104.18` 实测）。比 `pwsh` 直连 3500 省事，尤其 3500 端口没对外开放（502）时。
 - 鉴权：`authFrom:{"key":"m5_token"}` 自动从 localStorage 取令牌加头（值不回显）；带 `typeKey` 时拼成 `Bearer <token>`。
 - 大响应：`saveTo` / `saveToDir` 落盘；只看字段：`shape:true`。批量抓同 URL、不同 body 的接口用 `nameFrom:"字段名"`，文件名会变成 `01_<字段值>.json`，不用事后按顺序反推。
 - `fetch` 只在 `json:true` 或 `shape:true` 时解析 JSON；单个 JSON 超过 300KB 不再随回传（标 `jsonOmitted`），要全文用 `saveTo` 落盘（1.22.0）。
@@ -148,6 +151,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 噪声过滤（MOM 门户实测够用）：`ignore:"i18n|weather|UnhandledMsgCount|heartbeat|unReadCount|\\.js\\?|\\.css|favicon"`。
 
 - **查前端怎么拼参数、怎么格式化**：用 `sourceSearch` 搜关键常量（如 `compare:12`、`value-format`、`compare=`），比翻文档快；低代码日期搜索的协议（`daterange` → `compare:12` + `["YYYY-MM-DD","YYYY-MM-DD"]`）就是这么定位的。
+- **`sourceSearch` 0 命中先看扫了多少**：默认首批 80 个，1.34.0 起 **0 命中会自动补扫到 200 个**并提示「已自动补扫」；仍 0 命中且 `skipped>0` 时，用 `maxFiles:200` 或 `scripts:["/路径/x.js"]` 指定。业务页脚本多时，直接从 `performance.getEntriesByType('resource')` 取 `.js` 列表再 `fetch` 更快（2026-12-11 搜 `sequenceNumber`，目标在没扫到的 `node-content.js` 里，回执却写「命中 0 处」）。
 
 ### 4.1 接口取证：五步，别边猜边试
 
@@ -343,7 +347,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | `references/tables-dialogs.md` | 表格 rows/tables、行内按钮、Teleport 浮层、disabled 排查 |
 | `references/full-1.15.0.md` | 完整旧版说明书（含 netBlock、tabEvents、sourceSearch、CDP 细节） |
 
-**ESB / Node-RED 流程（`/flow/` 设计器）不在这一份里**：那是独立 SPA，`read`/`outline` 读不出节点，`fetch` 又要先落到 7077 的标签上。单条流程排查（`GET /flow/flow/<flow_id>`）和批量备份配方见 skill `esb-interface-backup`。
+**ESB / Node-RED 流程（`/flow/` 设计器）不在这一份里**：那是独立 SPA，`read`/`outline` 读不出节点，`fetch` 又要先落到 7077 的标签上。单条流程排查（`GET /flow/flow/<flow_id>`）、批量备份和**从调试窗口取最近一次请求/响应报文**（`captureClipboard:true` + 复制按钮）见 skill `esb-interface-backup` §2.2。
 
 ## 12. MOM 低代码页面（做到可预览）与 BI SQL 雷区
 
