@@ -2,6 +2,25 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.35.0 改了什么（一次「Node-RED 流程编辑」任务：末尾分号、连线导出、F5 丢现场、css 重复图）
+
+任务：在 ESB `BOMAdd` 设计器里按设计改节点/连线，只改不保存。过程中被 4 个工具链问题拖住：
+`codeFromFile` 末尾分号直接语法错、`addLink` 传原始对象导致导出 `wires:[[]]`（部署后流程卡死、网关 504）、
+`diag` 对未保存设计器也建议 F5、`screenshot unit:"css"` 在 80% 缩放下仍出重复图。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| `codeFromFile` 末尾分号 `EVAL_SYNTAX` | 文件以 `})();` 结尾，`page.js` 内部是 `return (代码)`，分号进括号直接语法错误；只能改成 `})()` 再跑 | `page.js` eval 前去掉末尾空白/分号；`EVAL_SYNTAX` 加提示「eval 按表达式执行，去掉末尾分号；多语句用 IIFE」；SKILL §0.6 补 `codeFromFile` 用法，schema 同步 |
+| Node-RED 改流程没有 skill，连线导出为空 | `RED.nodes.addLink` 传了原始节点对象：画布有线，但 `createCompleteNodeSet()` 里 split/join 的 `wires` 是 `[[]]`；部署后流程 dead-end，17:25 请求卡到 openresty 504 | 新增 skill `node-red-flow-edit`：强制用 `RED.nodes.node(id)` 代理连线、用 `createCompleteNodeSet()` 做导出级校验、只改不保存；`chrome`/`esb-interface-backup`/`mes-interface-doc` 加交叉引用 |
+| `diag` 对 content script 缺失一律建议 F5 | 当前页是开着未保存流程的设计器，F5 会丢现场；只能绕开提示 | `executor.js` verdict、`lib/actions.js` 的 `NO_CONTENT_SCRIPT`、`diag` 回执统一改成：普通页可按 F5；设计器/低代码页有未保存内容时不要 F5，先用 eval（页面世界） |
+| `unit:"css"` 在非 100% 缩放下重复拼图 | 80% 缩放 + `unit:"css"` 截出 1800×936 里印了两份，只能重拍 `zoom100`；只给事后 warning | `screenshot` 的 `unit:"css"` 和 `auto` 一样：缩放≠100% 时自动临时切 100% → 截图 → 恢复；回执标 `autoCssZoom` 说明；有临时切 100% 时不再报重复 warning |
+
+自测：`node --check` 过 `extension/page.js`、`extension/executor.js`、`lib/actions.js`、`lib/index.js`；`node --test tests/*.test.mjs` 全过；
+重载扩展后在普通页冒烟 `eval` 末尾带分号的 IIFE（应成功）与 `screenshot unit:"css"`（80% 缩放应只出一份、回执带 autoCssZoom）。
+`node-red-flow-edit` 为纯 skill，不需要重启。
+
+升级注意：改了 `extension/page.js`、`extension/executor.js`（**重载扩展 + 页面 F5**）、`lib/actions.js`、`lib/index.js`（宿主侧，**重启 DSH 生效**）、`SKILL.md`、`CHANGELOG.md`；新增 skill `node-red-flow-edit`（无需重启）。宿主侧生效前，`codeFromFile` 自动去尾分号、`diag` 防 F5 提示、`screenshot css` 自动切 100% 都不会生效。
+
 ## 1.34.0 改了什么（一次「BOM 同步接口」排查：调试报文、unique id、sourceSearch 漏扫、schema）
 
 任务：核对 MOM（`219.129.104.18`）产品 BOM 新增/编辑接口，并从 ESB `BOMAdd` 的调试窗口取出 ERP 最近一次 14 行报文与合并后 9 行，定位「同物料多次出现被合并 / 主表失败仍插子表」。全程只读。

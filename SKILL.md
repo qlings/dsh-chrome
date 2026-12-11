@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.34.0）
+# chrome —— 接管本机 Chrome（v1.35.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -48,6 +48,13 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 ```json
 {"action":"eval","code":"(async()=>({a:1,b:[1,2]}))()","saveTo":"采集结果.json"}
 ```
+
+> **`codeFromFile`（1.29.0）**：长脚本写文件，`{"action":"eval","codeFromFile":"<绝对路径>.js"}`。
+> 文件内容按**表达式**执行（内部是 `return (代码)`）：
+> - 末尾不要写 `;`：`(()=>{...})();` 会 `EVAL_SYNTAX`，写 `(()=>{...})()`；
+> - 多语句必须包在 IIFE 里，不能直接写 `const a=1; ...`；
+> - 相对路径按宿主进程 cwd 解析，建议绝对路径。
+> 1.35.0 起插件会自动去掉末尾分号；但为了可读性，还是按上面的写法。
 
 真正的长任务（几十个页面/几千行）按这三条写，别硬塞进一条命令：
 
@@ -348,6 +355,8 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | `references/full-1.15.0.md` | 完整旧版说明书（含 netBlock、tabEvents、sourceSearch、CDP 细节） |
 
 **ESB / Node-RED 流程（`/flow/` 设计器）不在这一份里**：那是独立 SPA，`read`/`outline` 读不出节点，`fetch` 又要先落到 7077 的标签上。单条流程排查（`GET /flow/flow/<flow_id>`）、批量备份和**从调试窗口取最近一次请求/响应报文**（`captureClipboard:true` + 复制按钮）见 skill `esb-interface-backup` §2.2。
+>
+> 要**修改** Node-RED 流程（只改不保存）见 skill `node-red-flow-edit`；`esb-interface-backup` 只读。
 
 ## 12. MOM 低代码页面（做到可预览）与 BI SQL 雷区
 

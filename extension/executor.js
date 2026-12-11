@@ -2180,7 +2180,7 @@ export async function runCommand(cmd) {
         }
         out.verdict = out.cs.injected
           ? (out.evalWorlds.main === 'ok' || out.evalWorlds.isolated === 'ok' ? '可以干活（至少一个世界能跑 JS）' : '只能走声明式步骤（页面和扩展都禁 eval）')
-          : '页面没注入 content script：按 F5 刷新，或重载扩展'
+          : '页面没注入 content script：普通页可按 F5；有未保存编辑的设计器/低代码页不要 F5，先用 eval（页面世界）或同源新标签只读'
         // CDP 这一层单独报：真实按键/弹窗/日志/导出都靠它
         out.cdp = {
           available: Boolean(chrome.debugger && chrome.debugger.attach),

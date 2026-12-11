@@ -16,7 +16,7 @@
 
   // 页面世界拿不到 chrome.runtime，版本只能手写；升级时与 manifest.json 的 version 同步。
   // 每次发布都跟着升：否则 diag 会一直提示「页面脚本是旧版，按 F5」。
-  const PAGE_VERSION = '1.34.0'
+  const PAGE_VERSION = '1.35.0'
 
   /* ------------------------------ 帧作用域 ------------------------------
    * 同源 iframe 在门户类页面里是常态（壳页 + 业务 iframe）：以前 read/click/
@@ -1552,8 +1552,15 @@
     }
 
     let fn
+    const rawCode = String(code)
+    // eval 按表达式执行：末尾分号放进 return (...) 会 EVAL_SYNTAX。
+    // 这里统一去掉尾部空白和分号；仍支持 (()=>{...})() 这类 IIFE。
+    const expr = rawCode.trim().replace(/;+\s*$/, '')
+    const semiHint = /;\s*$/.test(rawCode)
+      ? '（eval 按表达式执行：去掉末尾分号；多语句用 (()=>{ ... })()）'
+      : ''
     try {
-      fn = new Function('"use strict"; return (' + code + '\n)')
+      fn = new Function('"use strict"; return (' + expr + '\n)')
     } catch (error) {
       const msg = String((error && error.message) || error)
       if (/Content Security Policy|unsafe-eval|EvalError|blocked/i.test(msg)) {
@@ -1565,7 +1572,7 @@
           world: 'ISOLATED',
         }
       }
-      return { ok: false, errorCode: 'EVAL_SYNTAX', error: '代码有语法错误: ' + msg }
+      return { ok: false, errorCode: 'EVAL_SYNTAX', error: '代码有语法错误: ' + msg + semiHint }
     }
 
     try {

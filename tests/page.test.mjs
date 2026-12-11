@@ -458,4 +458,10 @@ console.log('14) inPageFetch · JSON 回传上限')
 
   globalThis.fetch = origFetch
 }
+/* ---------------- 15. eval 末尾分号（1.35.0） ---------------- */
+console.log('15) inPageEval · 末尾分号')
+{
+  const ev = await P.inPageEval({ code: '(()=>1)();', maxChars: 0 })
+  ok(ev.ok === true && ev.value === 1, '表达式末尾分号自动去掉', JSON.stringify(ev))
+}
 process.exit(fails ? 1 : 0)
