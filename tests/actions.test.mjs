@@ -231,5 +231,29 @@ const fakeBridge = (handler) => ({ call: async (action, params) => handler(actio
   ok(!/裁剪版/.test(r2.message) && /已落盘：/.test(r2.message), '未裁剪时回执照旧', r2.message.split('\n').slice(-2).join(' | '))
 }
 
+/* 16. screenshot：unit:"css" 在 80% 自动切 100%（1.35.0） */
+{
+  console.log('16) screenshot · css 自动切 100%')
+  const fs = await import('node:fs/promises')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-chrome-shot-'))
+  const calls = []
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z1ZkAAAAASUVORK5CYII='
+  const bridge = fakeBridge(async (action, p) => {
+    calls.push({ action, p })
+    if (action === 'diag') return { ok: true, viewport: { pageZoom: 0.8 } }
+    if (action === 'zoom') return { ok: true, value: p.value }
+    if (action === 'screenshot') return { ok: true, dataUrl: png, width: 1, height: 1, cssWidth: 1, cssHeight: 1, pageZoom: 1, dpr: 1 }
+    throw new Error('unexpected ' + action)
+  })
+  const r = await performAction(bridge, 'screenshot', { unit: 'css', saveTo: path.join(dir, 'a.png') }, { root: dir })
+  ok(r.ok, 'screenshot 成功')
+  ok(calls.some((c) => c.action === 'zoom' && c.p.value === 1), 'css 在 80% 下自动切 100%')
+  ok(calls.some((c) => c.action === 'screenshot' && c.p.unit === 'css'), '截图仍用 css 单位')
+  ok(/避免 unit:"css"/.test(r.message), '回执说明自动切 100%', r.message.split('\n').find((x) => x.includes('截图时')) || r.message)
+  await fs.rm(dir, { recursive: true, force: true })
+}
+
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')
 process.exit(fails ? 1 : 0)
