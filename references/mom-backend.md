@@ -267,6 +267,33 @@ and d.description is not null
 - 证据：确认后 `confirm` 从 2 变 1；同工艺方案、未确认的另一批次 `warehouse_location_id` 全为 null，已确认批次是「生产线边库库位」；投料量 0.5→0.3 也是确认时被改的。
 - 两个坑：`bsm_work_order_activity` **没有** `create_time/update_time/delete_flag`，查不了「何时确认」；它也没有 `work_order_id`，只能按 `batch_num` 关联，而 `bsm_product_work_order` 同 `batch_num` 可能有 `delete_flag='1'` 的历史行，join 会翻倍。
 
+## 5.4 流程图 / 表单页：`read` 读不出值，去抓 XHR
+
+「工单明细」这类页面主体是流程图（SVG/canvas）+ 表单：`read` 只能拿到图例文字和字段 label（实测整页 198 字），表单值还在 `input.value` 里。**别反复 read，直接抓它的 XHR。**
+
+| 想拿什么 | 怎么拿 |
+|---|---|
+| 页面真实调了哪些接口 | `networkLog` + `unique:true`；先 `frames` 拿 frameId（业务页在 iframe 里） |
+| 请求头 / 请求体 | `networkDetail`，`requestId` 用 `#f235:p6` 这种带帧写法；BSM 固定带 6 个头，照抄别猜 |
+| 响应体 | 探针默认不记 200 的响应体 → 用 `fetch` + `authFrom:{"key":"m5_token","typeKey":"m5_tokenType"}` 原样复打；或先设 `window.__dshProbeRespLimit = 2000` 再复现一次 |
+| 表单已填的值 | `read` 加 `inputs:"all"`；或 `vue` + `findKey` 读组件 `formData` |
+| 图上的节点文字 | 节点名在图例/`innerText` 里有，但**状态在接口字段里**，不在 DOM |
+
+BSM 业务页的固定头（`product-manufacture-order-detail.html` 实测，缺了大概率 401/400）：
+
+```json
+{"content-type":"application/json;charset=UTF-8","x-action-code":"default",
+ "x-app-code":"bsm","x-function-code":"BSM_productManufactureOrder",
+ "modulecode":"BSM_productManufactureOrder","platform":"pc","language":"zh-cn"}
+```
+
+`x-function-code` / `modulecode` 就是地址里的 `ModuleCode`，大小写照抄。
+
+同页两条实测结论：
+
+- 工单明细页只调两个接口：`/api/v1/bsm/WorkOrderDetail/queryDetail`（`{batchNum}`，返回 `datas.processList[].processStatus` → 流程图颜色）和 `queryActivity`（返回活动状态，**必须带 `nodeId` 等 6 个参数，缺了返回空数组**）。表的语义见 skill `mom-database-ops` 的 `references/mom-production-status.md`。
+- 「页面上这个颜色/文字是哪来的」：`sourceSearch` 搜图例中文（「已跳过」「执行中」）往往一击命中常量表，比猜字段名快。
+
 ## 6. 常见错误对照
 
 | 现象 | 原因 | 处理 |

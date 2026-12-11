@@ -158,6 +158,8 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 噪声过滤（MOM 门户实测够用）：`ignore:"i18n|weather|UnhandledMsgCount|heartbeat|unReadCount|\\.js\\?|\\.css|favicon"`。
 
 - **查前端怎么拼参数、怎么格式化**：用 `sourceSearch` 搜关键常量（如 `compare:12`、`value-format`、`compare=`），比翻文档快；低代码日期搜索的协议（`daterange` → `compare:12` + `["YYYY-MM-DD","YYYY-MM-DD"]`）就是这么定位的。
+- **反查状态码含义**：搜图例中文（「已跳过」「执行中」）比搜 `status` 准——MOM 工单明细页一次命中 `useProcessGraph.js` 的 `nodeStatusColorMap`，工段 110~160 和活动 210~260 两套码表一起拿到；i18n 用 `performance.getEntriesByType('resource')` 找 `/bsm/i18n/zh-cn.json`，再拿接口返回的 `statusName` 交叉确认。
+- **流程图/表单页别指望 `read`**：正文往往只有图例和字段 label（实测整页 198 字），数据在 XHR 里、表单值在 `input.value` 里；配方见 `references/mom-backend.md` §5.4。
 - **`sourceSearch` 0 命中先看扫了多少**：默认首批 80 个，1.34.0 起 **0 命中会自动补扫到 200 个**并提示「已自动补扫」；仍 0 命中且 `skipped>0` 时，用 `maxFiles:200` 或 `scripts:["/路径/x.js"]` 指定。业务页脚本多时，直接从 `performance.getEntriesByType('resource')` 取 `.js` 列表再 `fetch` 更快（2026-12-11 搜 `sequenceNumber`，目标在没扫到的 `node-content.js` 里，回执却写「命中 0 处」）。
 
 ### 4.1 接口取证：五步，别边猜边试
