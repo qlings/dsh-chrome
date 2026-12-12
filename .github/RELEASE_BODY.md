@@ -10,7 +10,7 @@
 
 ## 这一版是什么
 
-`1.34.0` 来自一次「BOM 同步接口」排查：在 MOM（`219.129.104.18`）核对产品 BOM 新增/编辑接口，并从 ESB `BOMAdd` 的调试窗口取出 ERP 最近一次 14 行报文与合并后 9 行，定位「同物料多次出现被合并 / 主表失败仍插子表」。全程只读，工具链在五处卡住，这次一起修掉：
+`1.34.0` 来自一次「BOM 同步接口」排查：在 MOM 核对产品 BOM 新增/编辑接口，并从 ESB `BOMAdd` 的调试窗口取出 ERP 最近一次 14 行报文与合并后 9 行，定位「同物料多次出现被合并 / 主表失败仍插子表」。全程只读，工具链在五处卡住，这次一起修掉：
 
 - **`click` 能取复制按钮写进剪贴板的文本（`captureClipboard:true`）**：Node-RED 调试窗口只显示 `array[14]`/`object`，完整 JSON 只能靠每条消息的复制按钮。以前程序化 `.click()` 不触发，也没有剪贴板动作；现在点击前 hook `navigator.clipboard.writeText` / `document.execCommand('copy')`，回执带 `clipboard`，`esb-interface-backup` §2.2 有完整配方。
 - **`networkLog unique:true` 折叠行保留最新请求的 `#id`**：以前保留第一条的 id，回执写“只留最后一次”，但拿去 `networkDetail` 取到的是最早那条报文（实测 `#8052.150` 是 09:12 的，最新是 09:28 的 `#8052.357`）。现在折叠行的 `id/rid` 更新到最新，`firstId` 留第一条。
