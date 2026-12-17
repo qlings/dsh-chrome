@@ -22,6 +22,8 @@
 升级注意：改了 `extension/page.js`、`extension/executor.js`（**重载扩展 + 页面 F5**）、`lib/actions.js`、`lib/index.js`（宿主侧，**重启 DSH 生效**）、`SKILL.md`、`CHANGELOG.md`；新增 skill `node-red-flow-edit`（无需重启）。
 `codeFromFile` 自动去尾分号是扩展侧，已随扩展重载生效；`screenshot css` 自动切 100% 是宿主侧，重启前仍走旧逻辑。
 
+2026-12-17 文档/片段同步（版本仍 1.35.0）：`SKILL.md` 统一上述行为（`codeFromFile` 自动去尾分号、`unit:"css"` 自动切 100%、`diag` 不对未保存设计器建议 F5），并新增只读流程体检片段 `snippets/flow-health.js`；`esb-interface-backup` 增加 `scripts/flow_health.py` 与 §2.4。
+
 ## 1.34.0 改了什么（一次「BOM 同步接口」排查：调试报文、unique id、sourceSearch 漏扫、schema）
 
 任务：核对 MOM（`219.129.104.18`）产品 BOM 新增/编辑接口，并从 ESB `BOMAdd` 的调试窗口取出 ERP 最近一次 14 行报文与合并后 9 行，定位「同物料多次出现被合并 / 主表失败仍插子表」。全程只读。

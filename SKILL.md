@@ -7,9 +7,11 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
+> **浏览器任务优先用 Chrome 桥，CUA 只做桌面兜底。** 页面读取、点击、填表、查询、截图一律先用 `chrome`；CUA（`computer-use`）只在 Chrome 桥不可用且确实需要操作系统级桌面/窗口/其他应用，或用户明确要求接管桌面时使用。**扩展离线时不要切 CUA 去操作地址栏或截图**：按 §0.1 判断，失败就直接请用户打开/启用扩展。
+
 > **本文件随插件安装**（`dsh-chrome` 包内的 `SKILL.md` + `references/`，通过 `ctx.skills` 注册成 skill「chrome」），不需要再往 `~/.dsh/skills/` 放副本；改文档就改插件里的这一份。工具第一次调用成功、以及每次失败时，回执末尾会提醒来读这里。
 
-> **本文件是速查与决策树（约 200 行）。** 详细配方按需读 `references/`：
+> **本文件是速查与决策树（约 470 行）。** 详细配方按需读 `references/`：
 > `full-1.15.0.md`（完整旧版说明书）、`mom-backend.md`（MOM/ESB 后台）、`mom-workflow.md`（MOM 审批流取证）、
 > `vue-call.md`（Vue 组件与弹窗）、`screenshot-save.md`（截图/落盘）、`tables-dialogs.md`（表格/弹窗/隐藏帧）。
 
@@ -23,7 +25,16 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 `diag` 回执里有：`视口：1920×999 CSS · 外框 1440×870 · DPR 1.5 · 页面缩放 75%`。
 页面缩放不是 100% 时，截图文件像素会大于 CSS 尺寸、右下可能留黑边——先看这一行再截图，别拿文件去猜（§5.1）。
 
-版本错位：`pageVersion` < 扩展版本 → 让用户 F5；扩展版本旧 → 重载扩展（`chrome://extensions` 刷新箭头）。
+版本错位：`pageVersion` < 扩展版本 → 先确认不是有未保存内容的设计器；普通页可让用户 F5，Node-RED/低代码设计器有未保存内容时**不要 F5**（用 `eval` 页面世界或同源新标签）；扩展版本旧 → 重载扩展（`chrome://extensions` 刷新箭头）。
+
+## 0.1 扩展离线 / 从未连接（2026-12 实测）
+
+`status` 报“扩展：未连接 / 从未轮询”时，先判断是**扩展没加载**还是**扩展假死**，不要把 CUA 当浏览器兜底：
+
+1. `rescue`（含 `hard:true`）可能只打开 `about:blank`，仍然连不上；如果 Chrome 进程里根本没有 `--extension-process`（PowerShell：`Get-CimInstance Win32_Process -Filter "name='chrome.exe'"`），说明 Chrome 重启/更新后扩展没加载，**不要反复 rescue**。
+2. 直接请用户在 Chrome 里打开/重新启用「DSH Chrome 桥」扩展（或 `chrome://extensions` 重新加载）；用户打开后 `status` 应恢复“已连接”。这一步比切 CUA 操作地址栏/截图快得多。
+3. `rescue` 失败会留下 `about:blank` 标签，顺手 `{"action":"close","tabId":<id>}` 关掉。
+4. 只有 Chrome 桥不可用、且确实需要操作系统级桌面/窗口/其他应用时，才转 `computer-use`（CUA）；用户正在操作电脑时 CUA 的 `typeText` 会报 `USER_ACTIVE`，应停止重试。
 
 ## 0.5 片段（snippets）：常用脚本别每次重贴
 
@@ -37,6 +48,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   - `mom-menu-stats.js` —— 按菜单编码批量取数：`__menuData(code,title,link)`，以及分批续跑的 `localStorage.__all` + cursor 模式。
   - `mom-page-probe.js` —— 业务页体检：URL 参数 / `window.PAGECODE` / 实际调过的 `/api/v1/…` / 根组件 / **page.js 读不读 URL 参数**（`GetQueryString` 命中）。查「能不能靠地址带筛选」先跑它，省三次 fetch（1.25.0）。
   - `mom-lowcode-page.js` —— MOM v5 低代码页面助手（1.33.0）：`__lc.savePage({code,name,module,rule})` 只保存草稿并返回**设计器预览地址**（不发布）；`__lc.table/tabs/dialog/hourCol/col/row/input/buttons` 生成表格/页签/弹层/红色超时列；`__lc.q(sql)` 只读取数；`__lc.fc()` 列出页面/弹窗的 form-create 字段与 formData；1.33.0 新增 `__lc.field()`（字段定义）、`__lc.createModel()`（add→addList→createmodel 建模型/生成表）、`__lc.masterDetail()`（主表行点击→子表字段映射）、`__lc.importButton()`（表格导入按钮）。配合 skill `mom-lowcode-page-preview` 用。
+  - `flow-health.js` —— Node-RED/ESB 流程体检（只读）：在 `/flow/` 设计器 frame 里 `eval snippet:"flow-health"`，列 tab、http in/重复入口、wires 导出缺失、function/版本关键词命中。配合 skill `esb-interface-backup` §2.4。
 - `mom-db.js` —— MOM BI 只读查询助手（1.30.0，1.34.0 加 schema）：`__db.query/count/distinct/one`，外加定表用的 `__db.tables('like 模式')` / `__db.tablesFull('like 模式')`（带 schema）/ `__db.schemas()` / `__db.comments('表名','schema?')`（字段中文注释）/ `__db.columns('表名','schema?')`（空表也能列字段）；带连接重置、42P01、42703 的排查提示。配合 skill `mom-database-ops` 用。
   - `dms-api.js` / `nr-list.js` / `nr-export.js` —— MOM 指标管理、Node-RED 导流程。
 - 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
@@ -49,12 +61,11 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 {"action":"eval","code":"(async()=>({a:1,b:[1,2]}))()","saveTo":"采集结果.json"}
 ```
 
-> **`codeFromFile`（1.29.0）**：长脚本写文件，`{"action":"eval","codeFromFile":"<绝对路径>.js"}`。
+> **`codeFromFile`（1.29.0；1.35.0 起自动去尾分号）**：长脚本写文件，`{"action":"eval","codeFromFile":"<绝对路径>.js"}`。
 > 文件内容按**表达式**执行（内部是 `return (代码)`）：
-> - 末尾不要写 `;`：`(()=>{...})();` 会 `EVAL_SYNTAX`，写 `(()=>{...})()`；
+> - 1.35.0 起，末尾空白和分号会自动去掉，`(()=>{...})();` 也能跑；旧版（≤1.34）仍必须写 `(()=>{...})()`，带分号会 `EVAL_SYNTAX`；
 > - 多语句必须包在 IIFE 里，不能直接写 `const a=1; ...`；
 > - 相对路径按宿主进程 cwd 解析，建议绝对路径。
-> 1.35.0 起插件会自动去掉末尾分号；但为了可读性，还是按上面的写法。
 
 真正的长任务（几十个页面/几千行）按这三条写，别硬塞进一条命令：
 
@@ -214,9 +225,8 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   {"action":"screenshot","clip":{"x":0,"y":0,"width":1920,"height":999},"unit":"css"}
   ```
   输出就是 1920×999，不随 DPR/缩放变大；元素截图/局部裁剪同样适用。
-- **缩放≠100% 又想画面完整**：用 `unit:"auto"` 或 `unit:"zoom100"`（临时切 100% → 截图 → 恢复）。1.35.0 起 `unit:"css"` 在非 100% 缩放下也会自动走同样的临时切 100%，回执带 `autoCssZoom`，不再直接出重复图。
-- **`unit:"css"` 旧版会截出重复内容**（2026-12-07 实测 80% 缩放：一张 1800×936 的图里同一页面印了 2~3 份）；1.35.0 已自动切 100%。如果还在旧宿主/旧扩展上，先 `{"action":"zoom","value":1}` 或改用 `zoom100`。
-- **`unit:"auto"` / `"zoom100"` / 自动切 100% 仍可能重复**（2026-12-09 实测：80% 缩放 + `clip` 宽 1800 → 临时切到 100% 后文件里同页面印了两份）。推断是切 100% 后视口只剩 1440 CSS 宽、**clip 超出 100% 下的 `innerWidth` 时 CDP 把超出部分再拼一份**。最稳的路子：先 `{"action":"zoom","value":1}`，再用 `unit:"css"` 按 100% 下的视口宽截（`diag` 看 `视口：1440×…`）。
+- **缩放≠100%**：1.35.0 起 `unit:"css"`（以及 `unit:"auto"`）会在非 100% 时自动临时切 100% → 截图 → 恢复，回执带 `autoCssZoom`；通常不用再手动 `{"action":"zoom","value":1}`。旧版（≤1.34）的 `unit:"css"` 在 80% 会重复拼图，才需要先 zoom 或改用 `zoom100`。
+- **宽 clip 的重复**：即使切到 100%，若 `clip.width` 超过 100% 下的视口宽（例如 80% 时 clip 1800 > 100% 的 1440），2026-12-09 实测 CDP 仍可能把内容拼两份；这种场景先 `{"action":"zoom","value":1}`，再按 100% 视口宽收窄 clip（`diag` 看 `视口：1440×…`）。常规缩放重复已由 1.35 的自动切 100% 处理。
 - **整屏截图**：不传 `clip` 就是当前视口；1.27.0 起默认 `captureBeyondViewport=false`，减少固定头/吸顶元素拼出来的“重复页头”。
 - **截图超时**：`CDP_TIMEOUT` 会自动退回“不跨视口”再试一次，回执写“已退回视口”；仍失败就等页面稳定/换新标签，别原样连发。
 - **页面缩放**：`{"action":"zoom","value":1}` 还原到 100%（`value` 0.25–5）；`emulate` 的 `width/height` 是缩放前尺寸，1.27.0 会回读 `innerWidth/innerHeight` 并尽量按 CSS 尺寸补偿，回执同时给“请求/实际”。
@@ -275,9 +285,10 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | `PAGE_SCRIPT_TIMEOUT` | 先看状态，别重放写操作；等看门狗收场再 reload |
 | `COMMAND_TIMEOUT` / `COMMAND_WATCHDOG` | 写操作可能已生效，先 read 确认。**连着两三条命令都超时**就别再重试了——多半是页面主线程卡死，按 §8.1 处理（`close`/`reload`）；如果是扩展本身假死（`status` 显示未连接）用 `action=rescue` |
 | `CDP_TIMEOUT`（截图） | 1.27.0 起自动退回“不跨视口”再试一次，回执写“已退回视口”；仍超时就等页面稳定/换新标签，别原样连发 |
+| `diag` 说 content script 没注入 | 普通页可按 F5；**Node-RED/低代码设计器有未保存内容时不要 F5**（会丢现场），先用 `eval`（页面世界仍可跑）或同源新标签只读 |
 | `NO_CONTENT_SCRIPT`（blob/file 页） | `blob:` 不注入 content script；改在同源页 `document.open/write/close` 载入，或只用 screenshot |
 | `Failed to fetch`（blob 页内 fetch） | blob 页面的 API 请求视为跨域；别在 blob 页里取数，回同源页做 |
-| `EXT_OFFLINE` | 多为 MV3 SW 被回收：点扩展「重连」或刷新任一标签；1.28.0 起可以直接 `{"action":"rescue"}` 自动恢复（先叫醒，不行再硬救） |
+| `EXT_OFFLINE` | 多为 MV3 SW 被回收：点扩展「重连」或刷新任一标签；1.28.0 起可以直接 `{"action":"rescue"}` 自动恢复（先叫醒，不行再硬救）。**若从未轮询 / 无 `--extension-process`，见 §0.1：请用户打开扩展，别反复 rescue、别切 CUA** |
 | `REF_STALE` | 重新 outline 拿新 ref |
 | `FRAME_STALE` | frameId 已作废（iframe 跳转过）：重新 `frames`，别怀疑 CSP |
 | `REPLAY_INCOMPLETE` | 抓到的请求体/URL 被截断，默认不重放：显式传完整 `body`/`url`，`dryRun:true` 只看不发；或在页面设 `window.__dshProbeBodyLimit = 20000` 后重新复现一次 |
@@ -307,7 +318,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 1. `action=close` 关掉卡死的标签（现场不要了才用 `reload`）；
 2. 扩展本身假死（`status` 显示未连接 / 最后轮询停在几分钟前）→ `{"action":"rescue"}`：先叫醒（让 Chrome 打开扩展页），
    不行再硬救（结束 Chrome 的 `--extension-process`，让 SW 重建）；只想叫醒就传 `hard:false`；
-3. 还不行：`chrome://extensions` 点扩展的「重新加载」→ 再不行重启 Chrome。
+3. 还不行：`chrome://extensions` 点扩展的「重新加载」→ 再不行重启 Chrome。**如果 `rescue` 回执说没有 `--extension-process`，或 `status` 是“从未轮询/从未连接”，说明是扩展没加载（不是假死），按 §0.1 请用户打开扩展；别再 rescue，也别转 CUA 操作浏览器。**
 
 **防呆**：生产环境遇到「一点就卡」的按钮，别点第二次；要排查就用 `netBlock` 拦住写请求，
 再看 `networkLog` 有没有发出请求（2026-12-02 数据转储的「编辑/添加」就是这个形态）。
@@ -420,6 +431,24 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 截图/`diag` 的 `pageZoom` 改以 `chrome.tabs.getZoom` 为准，修掉设计器页“页面缩放 11%”的假读数与误警告。
 - 片段 `mom-lowcode-page`：`__lc.field / createModel / masterDetail / importButton`。
 
-### 12.5 维护约定
+### 12.5 本版新增（1.34.0）
+
+- `click` 新增 `captureClipboard:true`：点击后回执带 `clipboard`（Node-RED 调试窗口第 2 个复制按钮配方见 `esb-interface-backup` §2.2）。
+- `networkLog unique:true` 的 `#id` 指向**最后一次**请求（`firstId` 保留第一条）。
+- `sourceSearch` 0 命中会自动补扫到 200 个脚本；扫完仍 0 命中会明说。
+- `read` 新增 `sink:false`：指定 frame 正文太少时不自动下沉到别的 iframe。
+- 7077 门户同源网关可直接 `fetch('/api/v1/...')` + `authFrom`（3500 不通时不用绕 pwsh）；`moduleCode` 多数接口可不传。
+- `mom-db.js`：新增 `tablesFull/schemas`，`columns/comments` 支持第二参数 schema（MOM v5 表常在 `hiamom`）。
+
+### 12.6 本版新增（1.35.0）
+
+- `codeFromFile` 自动去掉末尾空白/分号；`(()=>{...})();` 也能跑（旧版需去掉分号）。见 §0.6。
+- `diag`/`NO_CONTENT_SCRIPT` 区分普通页与设计器：**Node-RED/低代码设计器有未保存内容时不要 F5**，先用 `eval`（页面世界）或同源新标签。见 §0/§8。
+- `screenshot unit:"css"` 在页面缩放≠100% 时自动临时切 100% → 截图 → 恢复，回执带 `autoCssZoom`（常规重复图已处理；宽 clip 仍看 §5.1）。
+- Node-RED/ESB 改流程转 skill `node-red-flow-edit`：只改不保存；必须用 `RED.nodes.node(id)` 代理连线，并用 `RED.nodes.createCompleteNodeSet()` 校验导出 wires（视觉连线 ≠ 导出 wires）。
+- 新增只读片段 `flow-health`：在 `/flow/` 设计器 frame 里 `eval snippet:"flow-health"`，检查 tab、http in/重复入口、导出 wires、函数与版本关键词。
+- 新增离线脚本 `esb-interface-backup/scripts/flow_health.py`（同一套流程体检，读 `GET /flow/flows` JSON；见 `esb-interface-backup` §2.4）。
+
+### 12.7 维护约定
 
 做完低代码页面任务后，按 skill `mom-lowcode-page-preview` §13 自检：有新写法就更新该 skill，并同步 `snippets/mom-lowcode-page.js`（改包内文件 + 覆盖 `~/.dsh/chrome/snippets/` 副本 + `node --check` + 提交 dsh-chrome 仓库）。只沉淀可复用结论，不写凭据和一次性业务数据。
