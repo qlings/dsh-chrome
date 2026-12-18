@@ -121,3 +121,72 @@ body 是**任务号数组**。返回当前用户的这条待办：`step_code`、
 - 审批页常是 `display:none` 的 iframe：`outline`/`click` 点不到，用 `eval` 在帧内 `el.click()`，见 `tables-dialogs.md`。
 - 真提交前想先看请求体：`netBlock{"patterns":["task_approve"],"op":"set"}` → 点提交 → `netBlock{"op":"hits"}` → 看完 `op:"off"` 再真提交。
 - 门户是「壳页 + iframe」：`tabs` 只有一两个标签而用户说「三个界面都开着」时，`frames` 才是入口。
+
+---
+
+## 9. 发起类流程（`start_task`）前端假超时与重复实例取证（2026-12-18 实测）
+
+适用：低代码按钮调用 `/api/v1/wf/start_task`，页面几秒就报“请求超时/操作失败”，但过一段时间任务又成功；用户报错后反复点，任务监控里出现很多同业务单号的流程。
+
+### 9.1 先区分：页面假超时 ≠ 网关超时 ≠ 引擎真正失败
+
+- 本环境 MOM 移动低代码/预览运行库（`/lowcode/designer/mobile/libs/index.js`）的 `dn()`：
+  `Promise.race([setTimeout(() => reject(new Error("请求超时")), n.timeout ?? 5000), fetch(...)])`
+- 标准按钮的「发送请求」动作经 `eventHandlerCollection().requestHandler(action, …)` 调 `dn()`，只传 `url/method/headers/query/data/skipSuccessCheck/silent`，**不传 `action.timeout`**；设计器也没有 timeout 项。手工在动作 JSON 加 `timeout` 同样无效。
+- 超时只让调用方 Promise reject，没有 `AbortController`，**已发出的 `fetch` 和后端处理不会取消**。Network 里请求可继续到 200，后端稍后才写 `wf_task`。
+- 判据：浏览器调用方约 **5 秒**报错、底层请求却持续更久并 200；`wf_task.create_time - start_datetime` 通常 **30–45 秒**。不要看到页面“超时”就按网关 15 秒 404 处理。
+- 脚本级 `window._fcRuntimeApi.httpPost(url, body, {}, {timeout:30000})` 可以显式加大底层 timeout，但这不是标准按钮动作的配置入口；`ViewList` 按钮的 click 分支也没有执行 script 动作/防重锁。
+
+### 9.2 服务端为什么慢：`StartTask → GetNextStepInfo → partialfields`
+
+反编译 `MOM.Controller.WF/WFStartSvc.StartTask`、`MOM.DataService.WF/WFCommonSvc`：
+
+1. `StartTask` 进入时记 `curTime`，最终写为 `wf_task.start_datetime`；实际 INSERT 时才有 `create_time`。两列之差就是服务端耗时。
+2. 对每张业务单调用 `GetNextStepInfo(first_step_id, …, IsStart:true, …)`。若第一步有多条连线，`GetNextStepInfo` 对每条 `condition_type==10` 且 `interface_addr` 非空的线**逐条同步** `ExecuteInterface`，命中才 `break`；没有并发/缓存。
+3. `ExecuteInterface` 用 `HttpRequestHelper.HttpPost` 调低代码：
+   ```json
+   POST /api/v1/lowcode/lowcode_model/partialfields
+   {"model_code":"non_routine_work_order","pageSize":0,"pageIndex":0,
+    "conditions":"[{\"name\":\"code\",\"value\":\"<单号>\",\"compare\":0,\"character\":0}]",
+    "fields":["responsible_unit_code"]}
+   ```
+   模板 `F20260703130355967`（异常工况发起）v28 首步配了 7 条读 `responsible_unit_code` 的分支线。
+4. **有条件的线每条都会实际发一次 HTTP**。`Console.WriteLine("分支传参…")` 位于 `HttpPost` 返回之后，所以日志时间戳是该次分支评估**完成**时刻；连续日志间隔约 10 秒，是串行耗时不是 10 秒一次重试。
+5. 低代码后端 `lowcodeRep.QueryPartialFieldsAsync` 每次请求都先 `Db.DbMaintenance.GetColumnInfosByTableName(..., false)` 反射列/主键；在途时 PostgreSQL `pg_stat_activity` 抓到它卡在：
+   ```sql
+   select kcu.column_name as key_column
+   from information_schema.table_constraints tco
+   join information_schema.key_column_usage kcu
+     on kcu.constraint_name = tco.constraint_name
+    and kcu.constraint_schema = tco.constraint_schema
+    and kcu.constraint_name = tco.constraint_name
+   where tco.constraint_type = 'PRIMARY KEY'
+     and kcu.table_schema = 'public'
+     and upper(kcu.table_name) = upper('non_routine_work_order');
+   ```
+   本库（PostgreSQL 14.8，约 1.02 万用户关系 / 10.1 万列）实测此查询 **9.64–9.94 秒**，`pg_catalog` 等价查询 **4.6 ms**，真正取 `responsible_unit_code` 约 **4.3 ms**。所以 `partialfields` 端到端约 10 秒是**元数据反射**，不是业务数据慢。
+6. 若 7 条全部不匹配，`GetNextStepInfo` 返回 `null`，`StartTask` 紧接着 `GetApprovePerson(null, …)` 访问 `StepInfo.handler_type` 抛空引用，日志为 `发起流程失败：Object reference not set to an instance of an object.`。这是数据/模板未配兜底分支时的独立缺陷，不要误判为“等久就成功”。
+
+### 9.3 只读取证顺序
+
+1. **先保护现场**：`netBlock patterns:["start_task"]` → 点一次按钮 → `op:"hits"` 看真实 payload → `op:"off"`。试防重可连续 `button.click()` 两次，看是否在同毫秒产生两条请求；block 模式只登记不发送。测完恢复 `fetch`/删除临时 window 变量，必要时刷新普通设计器页（有未保存内容时不要 F5）。
+2. **查任务实例时间线**（只读 SQL 或 `wf_task/Query`）：
+   ```sql
+   select task_code,task_sts,wftmp_code,business_data_code,task_sender_name,
+          start_datetime,create_time,
+          extract(epoch from (create_time-start_datetime)) as dur_s
+   from wf_task
+   where wftmp_code='<模板编码>'
+   order by create_time desc limit 50;
+   ```
+   重复实例可按 `business_data_code` 分组：`count(*)`、`string_agg(task_sts::text,',' order by create_time)`。本模板 2026-12-18 快照有 54 条仅涉 4 个测试单（37/14/2/1 条），51 条作废、1 条运行中、2 条完成；耗时最短 30、中位 35、最长 45 秒。
+3. **查模板首步分支**：`wf_template` 取最新 `flow_version`（最新 `wftmp_sts=20`），再查 `wf_lines where wftmp_code=… and flow_version=… and from_step=<first_step_id>` 和 `wf_nodes` 同版本。看每条 `condition_type/interface_addr/match_symbol/match_value`。
+4. **量 `partialfields`**：用 `dsh-chrome fetch` 同源 POST 一次只读 `partialfields`，回执会写耗时（本案约 10.0–10.3 秒）；或页面内 `window._fcRuntimeApi.httpPost(...,{}, {})` 与 `{timeout:30000}` 对照。不要为了量超时反复点会建流程的 `start_task`。
+5. **查服务日志**：`<mom安装目录>/logs/mom-mes-svc-<版本>/app.log` 搜 `分支传参|分支返回参|发起流程失败|待办消息推送|updatecolumnforwherebymodelcode`。Console 中文行可能为 GB18030/混合编码，用 `grep -a`/按字节解码；可先取含 `start_datetime` 前后 1–2 分钟的片段。日志里出现待办推送/更新业务表状态 `status=2` 时，`wf_task` 通常已写入成功。
+6. **抓在途 SQL**（只有用户明确允许只读直连数据库时才做，见 skill `mom-database-ops` §1.1）：在 `partialfields` 请求在途时查 `pg_stat_activity` 仅筛 `datname=current_database()`、`state='active'`、`query ilike '%key_column_usage%'`，记录 `query_start/now()-query_start`。不要 dump 全量活动 SQL（会夹带其他业务/敏感内容）。
+
+### 9.4 根因/修复口径
+
+- 前端 5 秒硬超时是不报错的假前提；工作流正常 30–45 秒才是超时的必要条件。重复实例的充分条件是**服务端 `start_task` 无幂等/业务单互斥**：每次重试各自完成、各自 INSERT 一个 `wf_task`，旧的就绪实例被作废。
+- 根修：① `partialfields` 列元数据缓存或改快的 `pg_catalog` 查询；② 一个业务单的分支字段只取一次并在内存比对各条线（否则单次仍约 10 秒）；③ `nextStepInfo==null` 判空；④ 服务端幂等键/业务单并发锁，重复提交返回同一任务而不是作废重建；⑤ 前端在途 loading/single-flight 只能改善体验，不能替代④。
+- 报告参考样例：2026-12-18 的 `YC_20261218008` 分支日志完成于 `10:36:33 → 10:36:43 → 10:36:53 → 10:37:03`，DB `start_datetime=10:36:24`、`create_time=10:37:03`（39 秒）；测试单 `YC_20261218006` 的 `responsible_unit_code='1'` 无匹配，两批各 7 次分支查询后空引用，`wf_task` 0 条、业务单状态仍为 6。
