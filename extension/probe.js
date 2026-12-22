@@ -35,11 +35,18 @@
   const MAX = 200
   const net = []
   const con = []
+  // 1.36.0：每份文档一个 probeDoc（启动时间戳的 base36）。顶层 frame 重载后 frameId 仍是 f0、
+  // pN 又从 p1 重来——对外 rid 带 @probeDoc 才能区分新旧文档，旧 id 不再静默命中新请求。
+  const docStartedAt = Date.now()
+  const probeDoc = docStartedAt.toString(36)
   // 1.19.0：给网络行一个稳定 id（p1/p2…）。之前探针行没有 id，networkDetail/replay
   // 只能用 filter 猜最后一条，页面上一有同名请求就指错（2026-11-26 踩过）。
   let netSeq = 0
   const push = (arr, row) => {
-    if (arr === net && !row.id) row.id = 'p' + (++netSeq)
+    if (arr === net && !row.id) {
+      row.id = 'p' + (++netSeq)
+      row.probeDoc = probeDoc
+    }
     arr.push(row)
     if (arr.length > MAX) arr.splice(0, arr.length - MAX)
   }
@@ -275,5 +282,5 @@
     } catch { /* ignore */ }
   })
 
-  window.__dshProbe = { net, con, version: 5, startedAt: Date.now() }
+  window.__dshProbe = { net, con, version: 6, startedAt: docStartedAt, probeDoc }
 })()

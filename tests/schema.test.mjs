@@ -92,8 +92,11 @@ console.log('5) 页面忙 / 多匹配 / 掉线 这几条不回归')
 }
 console.log('6) 探针 id 顶层带 f0 / vue findKey（1.25.0）')
 {
-  ok(executorSrc.includes('`f${fid}:${row.id}`'), '探针 id 一律带帧前缀（f0 不再裸写成 p4）')
-  ok(/sameIdElsewhere/.test(executorSrc), 'networkDetail 回执带「同号探针在别的帧」候选')
+  const probeIdsSrc = await readFile(new URL('../extension/probe-ids.js', import.meta.url), 'utf8')
+  ok(/f\$\{fid\}:\$\{row\.id\}/.test(probeIdsSrc), '探针 id 一律带帧前缀（f0 不再裸写成 p4）')
+  ok(/@' \+ row\.probeDoc/.test(probeIdsSrc), '探针 id 还带页面文档标识（1.36.0）')
+  ok(/from '\.\/probe-ids\.js'/.test(executorSrc), 'executor 使用 probe-ids 的定位符')
+  ok(/sameIdElsewhere/.test(probeIdsSrc), 'networkDetail 回执带「同号探针在别的帧」候选')
   ok(/opt\.findKey/.test(await readFile(new URL('../lib/extra.js', import.meta.url), 'utf8')), 'vue 认 findKey')
   const schema = await readFile(new URL('../lib/index.js', import.meta.url), 'utf8')
   ok(/findKey: \{ type: 'string'/.test(schema), 'findKey 进了工具 schema')

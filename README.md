@@ -1,8 +1,10 @@
 # dsh-chrome
 
+本地开发版以 package.json 和 extension/manifest.json 为准。下文的版本示例和下载链接对应发行包。使用本地源码目录无需发布，运行中的版本用 status 与 diag 核对。
+
 **让 DeepSeek Harness 接管你本机的 Chrome。** 读页面、点按钮、填表、提交、多标签对照、复用已登录账户、按行文本勾选、一次读完长文本、一个 flow 跑完批量操作——每次操作都有结构化回执，并写一份 JSONL 流水。
 
-[![version](https://img.shields.io/badge/version-1.34.0-blue.svg)](CHANGELOG.md)
+[![发布包示例](https://img.shields.io/badge/package-1.34.0-blue.svg)](CHANGELOG.md)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](package.json)
 [![chrome](https://img.shields.io/badge/chrome-MV3-yellow.svg)](extension/manifest.json)

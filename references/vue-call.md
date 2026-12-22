@@ -12,6 +12,7 @@
 
 - 不给 ref/selector 时从 `#app` 往上找最近的组件。
 - 回执给组件名、props、data 键、methods；`pick` 直接取值。
+- `pick` / `findKey` 只能读组件对外公开的 `$data` / `setupState` / `ctx` 绑定。`setup()` 内部定义但没有 `return` 的局部变量（只在闭包里用的）取不到；`pick` 没命中时先看回执列出的 data 键，不要再猜键名——改从 DOM、页面接口或组件源码确认。
 - 找不到：先 `outline` 确认这块 DOM 真的渲染了（`v-if` 关着时组件不存在）。
 - **1.26.0 起会跨多个 Vue 应用搜**：回执写「页面有 N 个 Vue 应用 ……这次看的是 #i」。只想看元素所在的那个应用传 `scope:"current"`。
 
@@ -70,6 +71,7 @@ const walk = (v, out = [], seen = new Set(), d = 0) => {
 - 方法名从 `methods` 列表里抄，不要猜；`openDialog`/`open`/`add`/`handleAdd` 是常见名字。
 - 需要先选中行时，优先用 `check` 真勾选（触发 `selection-change`），再点按钮；不要 `disabled=false` 后 `click()`——Vue 内部状态没变，弹窗照样不开。
 - 返回 `callError` 就说明名字不对或方法内部报错；先不加 `call` 看 methods。
+- 返回 `→ undefined` / `→ null` 只表示方法**执行完了但没有返回值**，不等于失败；是否生效要看页面 DOM、`networkLog` 或 `dialog`。
 
 ## 4. 受控输入
 

@@ -151,5 +151,20 @@ console.log('6) 4xx/5xx：没开 __dshProbeRespLimit 也自动记前 2000 字')
   ok(row.respAuto === true, '标了 respAuto，回执能说清是自动记的')
 }
 
+console.log('7) 文档标识：每份页面文档一个 probeDoc，重载后换新')
+{
+  const p1 = fakeWindow.__dshProbe
+  ok(typeof p1.probeDoc === 'string' && p1.probeDoc.length > 0, '探针对象带 probeDoc', p1.probeDoc)
+  ok(p1.net.every((r) => r.probeDoc === p1.probeDoc), '每条网络行都带同一份文档标识')
+  ok(p1.probeDoc === p1.startedAt.toString(36), 'probeDoc 由 startedAt 派生')
+  const oldDoc = p1.probeDoc
+  delete fakeWindow.__dshProbe
+  await new Promise((r) => setTimeout(r, 5))
+  await import('../extension/probe.js?document=2')
+  const p2 = fakeWindow.__dshProbe
+  ok(p2 && p2.probeDoc !== oldDoc, '重新加载后 probeDoc 变了（旧 id 不会撞上新请求）', oldDoc + ' / ' + (p2 && p2.probeDoc))
+  ok(p2 && p2.startedAt !== p1.startedAt, 'startedAt 也跟着更新')
+}
+
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')
 process.exit(fails ? 1 : 0)

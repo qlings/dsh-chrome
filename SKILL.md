@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.35.0）
+# chrome —— 接管本机 Chrome（v1.36.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -27,6 +27,22 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 版本错位：`pageVersion` < 扩展版本 → 先确认不是有未保存内容的设计器；普通页可让用户 F5，Node-RED/低代码设计器有未保存内容时**不要 F5**（用 `eval` 页面世界或同源新标签）；扩展版本旧 → 重载扩展（`chrome://extensions` 刷新箭头）。
 
+## 帆软报表和 MOM 查询（1.36.0）
+
+用 tabs 确认目标标签。多个 iframe 时先 frames 再指定 frame。只刷新无未保存内容的独立预览。reload 默认等待 20 秒，上限 80 秒。每行单独调用，替换示例标签号和帧号。
+
+```json
+{"action":"status"}
+{"action":"reload","tabId":123,"bypassCache":true,"timeoutMs":20000}
+{"action":"wait","tabId":123,"until":{"selector":"#A126-0-0","equals":"实时库存"}}
+{"action":"eval","tabId":123,"frame":4,"snippet":"fr-cells","vars":{"ids":["B7","B12-0-0"]}}
+```
+
+- pollState 有 ready、busy、between、stale、never。busy 有任务在途，between 正处轮询间隙。先等回执或稍后复查，勿直接救援。connected 仍表示当前存在可接单的轮询。
+- reload 的 accepted 表示调用完成，started 表示观察到新加载，loaded 表示观察到加载完成。超时或标签关闭会报错。收到旧扩展回执或 RELOAD_TIMEOUT 时先检查页面。报表异步取数须另等业务特征。
+- fr-cells 只读当前帧，传 1–150 个地址，简写 B7 默认 B7-0-0。展开格按完整 DOM ID。检查 allFound、missing、文本、cv、可见性、编辑线索、截断和溢出。readOnly 为空表示未找到内嵌控件。未匹配不能算验收通过。
+- 在已核实的 MOM 标签使用 `{"action":"fetch","tabId":456,"biReadOnly":true,"query":"SELECT 1 AS ok"}`。或先加载 mom-db 再调用 `__db.read('SELECT 1 AS ok')`。只接受单条受限 SELECT 或 WITH SELECT，拒绝自定义方法、地址、请求体、写语句和非常用函数。预检仅用于防误操作，服务端仍需只读账号。复杂查询走已核实的只读数据库连接。旧 bi:true 与 __db.query 兼容已有授权操作，不提供只读保证。
+
 ## 0.1 扩展离线 / 从未连接（2026-12 实测）
 
 `status` 报“扩展：未连接 / 从未轮询”时，先判断是**扩展没加载**还是**扩展假死**，不要把 CUA 当浏览器兜底：
@@ -49,7 +65,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   - `mom-page-probe.js` —— 业务页体检：URL 参数 / `window.PAGECODE` / 实际调过的 `/api/v1/…` / 根组件 / **page.js 读不读 URL 参数**（`GetQueryString` 命中）。查「能不能靠地址带筛选」先跑它，省三次 fetch（1.25.0）。
   - `mom-lowcode-page.js` —— MOM v5 低代码页面助手（1.33.0）：`__lc.savePage({code,name,module,rule})` 只保存草稿并返回**设计器预览地址**（不发布）；`__lc.table/tabs/dialog/hourCol/col/row/input/buttons` 生成表格/页签/弹层/红色超时列；`__lc.q(sql)` 只读取数；`__lc.fc()` 列出页面/弹窗的 form-create 字段与 formData；1.33.0 新增 `__lc.field()`（字段定义）、`__lc.createModel()`（add→addList→createmodel 建模型/生成表）、`__lc.masterDetail()`（主表行点击→子表字段映射）、`__lc.importButton()`（表格导入按钮）。配合 skill `mom-lowcode-page-preview` 用。
   - `flow-health.js` —— Node-RED/ESB 流程体检（只读）：在 `/flow/` 设计器 frame 里 `eval snippet:"flow-health"`，列 tab、http in/重复入口、wires 导出缺失、function/版本关键词命中。配合 skill `esb-interface-backup` §2.4。
-- `mom-db.js` —— MOM BI 只读查询助手（1.30.0，1.34.0 加 schema）：`__db.query/count/distinct/one`，外加定表用的 `__db.tables('like 模式')` / `__db.tablesFull('like 模式')`（带 schema）/ `__db.schemas()` / `__db.comments('表名','schema?')`（字段中文注释）/ `__db.columns('表名','schema?')`（空表也能列字段）；带连接重置、42P01、42703 的排查提示。配合 skill `mom-database-ops` 用。
+- `mom-db.js` —— MOM BI 查询助手（1.30.0，1.34.0 加 schema）：报表优先 `__db.read`，兼容 `__db.query/count/distinct/one`，外加定表用的 `__db.tables('like 模式')` / `__db.tablesFull('like 模式')`（带 schema）/ `__db.schemas()` / `__db.comments('表名','schema?')`（字段中文注释）/ `__db.columns('表名','schema?')`（空表也能列字段）；带连接重置、42P01、42703 的排查提示。配合 skill `mom-database-ops` 用。
   - `dms-api.js` / `nr-list.js` / `nr-export.js` —— MOM 指标管理、Node-RED 导流程。
 - 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
 
@@ -141,7 +157,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 过滤是「先过滤再取最新 N 条」；`unique:true` 去重，`ignore` 排心跳。
 - **只看某个 iframe 的请求：`frame:<id>`**（先 `frames` 拿 id）。实测 MOM 门户一次 938 条收窄到 113 条，不用再靠行首 `f171` 肉眼筛；和 `filter`/`unique`/`ignore` 可以叠用。
 - `networkDetail` 的 `filter` 默认**子串匹配**，`routeActivity/query` 会连 `queryActivityInfo` 一起命中：用 `match:"path"`（忽略 query 的路径相等）或 `match:"regex"`；命中多条时回执会列候选，`index` 就在**filter 命中集合**里数（0=最新，1.19.0 起候选的 index 可直接回传）。
-- 行尾 `#xxx` 是 CDP 的 requestId；`#f101:p34` 是页面探针行的 id（`f101` 是帧号，`p34` 是该帧内的序号）。探针行也认三种写法：`networkDetail({requestId:"p34"})`（同名只在一个帧里时才安全）、`{requestId:"f101:p34"}`、`{requestId:"p34",frame:101}`。**同一个 `p34` 在每个帧都会各有一条**，跨帧同名会报 `MULTI_MATCH` 并列出候选，不猜。
+- 行尾 `#xxx` 是 CDP 的 requestId；页面探针行形如 `#f101:p34@k2x9ab12`：`f101` 是帧号，`p34` 是该帧内序号，`@` 后是**文档标识**（每次页面重载都会变）。引用时把这一整段（含 `@…`）照抄给 `requestId`；也兼容 `f101:p34`、`p34`、`p34@doc` 或 `{requestId:"p34",frame:101}`。**同一个 p 号在不同帧各有一条**，跨帧同名报 `MULTI_MATCH` 并列出候选，不猜。带了 `@文档标识` 却对不上当前探针时（页面重载过）报 `PROBE_STALE`，不会拿新文档的同号请求顶替——重新 `networkLog` 取最新 id 即可。
 - **顶层帧也带前缀（1.25.0）**：顶层探针行显示成 `#f0:p4`，以前是裸 `p4`。照裸 `p4` 手写成 `f4:p4` 会拿到 f4 里那条**完全不同的请求**（2026-12-01：`#p4` 是顶层 `menu_role_tree`，写成 `f4:p4` 拿到 f4 的 `GET /api/v1/bi/weather`）。现在 `networkDetail` 回执会写「帧：… · 探针 id f0:p4」，同号在别帧也有时还会列候选提醒。
 - **回执行尾的 `1234ms` 是耗时**（慢请求或 4xx 才显示），行首的 `[15:26:30.630]` 是**请求发起**时刻，不是返回时刻。`networkDetail` 里会明写「耗时/起/止」。判断"接口不存在还是网关超时"必须先看耗时：15s 左右 → 网关超时页，不是接口没了。
 - **页面自己报“请求超时/操作失败” ≠ 网关超时**：低代码标准「发送请求」动作走运行库 `dn()`，默认 `Promise.race` **5 秒**超时（`n.timeout ?? 5000`）且超时不 abort `fetch`；Network 里请求仍可能继续到 200、后端稍后才成功。先看耗时和底层 fetch 是否完成，再查前端 timeout；MOM 工作流 `start_task` 的完整取证见 `references/mom-workflow.md` §9。
@@ -192,7 +208,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 1. **先证明数据到了前端**：`fetch` 同源重放同一接口（抄原请求头/体），`saveTo` 落盘，用脚本打印首行对象的键。别拿 `networkLog` 的 200 当"有值"——探针默认不记响应体，200 不等于 body 里有这个键。
 2. **找前端列绑的是哪个键**：`sourceSearch` 搜**列头中文**（如「发货批号」）→ 命中 `colModel` 里的 `{ prop: 'xxx', label: '...' }`；再看行选中回填（搜 `selectedRows[0].`）用的是哪个键。`prop` 与行数据层级不对（`a.b`）也会全空，一眼能看出。
 3. **两边键名不一致就是根因**。高频形态：接口出 `ship_lot_code`（下划线），前端 `prop: 'shipLotCode'`（驼峰）。常来自转换/映射节点里"手加的这一个字段"和同批字段风格不统一——**一个字段两处写法不一致，先怀疑这个**。
-4. **库列名是第三个名字**，别和前两个混着推理：BI `fetch bi:true` 查 `information_schema.columns` 看真实列名（可能又是 `ship_lot_no`）。表单键、接口键、库列名三套名字很常见，最后落库/显示对不上要分别核。
+4. **库列名是第三个名字**，别和前两个混着推理：BI `fetch biReadOnly:true` 查 `information_schema.columns` 看真实列名（可能又是 `ship_lot_no`）。表单键、接口键、库列名三套名字很常见，最后落库/显示对不上要分别核。
 
 **改哪边**：优先改接口（ESB 转换节点/低代码接口）把键名对齐前端——前端不用动，也不涉及 JS 缓存（子模块常不带 `?v=`，改前端要硬刷新）；只有接口被多方消费、或下游字段名不能动时，才改前端 `prop`。改 ESB/低代码流程要**部署**，改前端要**硬刷新**，两处都改过就别只改一半。
 
@@ -255,6 +271,8 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 ```
 
 - `vue` 回组件名、props、data 键、methods；`call` 优先走 `exposed`，其次 `setupState`/`ctx`。
+- `pick` / `findKey` 只能读组件对外公开的 `$data` / `setupState` / `ctx` 绑定；`setup()` 内部定义但没有 `return` 的局部变量（只在闭包里用的，例如 `curNodeInfo`）从组件实例上取不到。报「pick 没命中」时不要继续猜键名，改看 DOM、页面接口或组件源码。
+- `call` 回执的 `→ undefined` / `→ null` 表示方法**已执行完**但没有返回值，不等于失败；是否生效看页面 DOM、`networkLog` 或 `dialog`。
 - **按状态键找组件用 `findKey`（1.25.0）**：`{"action":"vue","findKey":"searchForm"}` 会在整棵组件树里找 setupState/$data 带这个键的组件，回它的名字、路径和当前值（服务端渲染式页面里，`searchForm`、`defaultFilter` 只挂在 App 组件上，按 DOM 定位拿不到）。比手写 `_vnode.component` → `subTree` 遍历稳，省一轮试错。
 - **门户里必须传 `frame`（1.25.1 起 `vue` 才认）**：业务页在 iframe 里，不传 frame 就只在**顶层壳页**上找组件——回执会是壳页的 `ElConfigProvider > App`、`pick` 只能 pick 到 `elementLocale`，`findKey` 永远 miss。先 `frames` 拿 frameId，再 `{"action":"vue","frame":10,"findKey":"searchForm"}`。
 - 弹窗打不开（无 DOM 入口、按钮 disabled）时，用 `call` 调 `openDialog` 一类方法最稳。
@@ -295,6 +313,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | `REPLAY_INCOMPLETE` | 抓到的请求体/URL 被截断，默认不重放：显式传完整 `body`/`url`，`dryRun:true` 只看不发；或在页面设 `window.__dshProbeBodyLimit = 20000` 后重新复现一次 |
 | `TYPE_NOT_APPLIED` | 等元素稳定再填；React/Vue 受控输入用原生 setter |
 | 探针 id 拿到「同号但不同帧」的请求 | **不会报错，是静默取错**。看回执里的「帧：… · 探针 id f4:p4」：顶层是 `f0:pN`，iframe 里是 `f<frameId>:pN`；回执出现「⚠️ 同一个探针号在别的帧也有」就说明你抄错帧了，按候选里的 `f<帧号>:p<n>` 重查（1.25.0） |
+| `PROBE_STALE` | 探针 id 的 `@文档标识` 属于旧的页面加载（页面已重载），旧记录不在当前探针里。重新 `networkLog`，整段照抄带 `@文档标识` 的新 id；不要改写成裸 `f0:p27` 在别处硬查 |
 
 验证「成没成」：勾选看 `isChecked`，填表看 `verified`，点击加 `expect`，长文本看 `length`。
 

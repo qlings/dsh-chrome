@@ -2,6 +2,15 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.36.0 改了什么（帆软报表验证、探针 id 防重与 Vue 回执）
+
+- 状态区分轮询间隙、在途命令和失联。短暂间隙免救援。
+- 刷新只在同一标签出现新一轮加载和完成事件后确认成功。超时及关闭单独返回。
+- 新增 fr-cells 读取指定格，biReadOnly 与 __db.read 提供查询预检。原有调用保留。
+- 本地升级需重载扩展和宿主，同步两个片段后再验证。无需新增 Chrome 权限。
+- 探针 id 增加页面文档标识（`f0:p27@<doc>`）：页面重载后旧 id 查 networkDetail / replay 报 PROBE_STALE，不再静默命中新请求；collapse / unique 折叠行取最新一条的 id。旧的不带 @ 写法仍可用。
+- `vue` 的 pick 没命中时说明只读公开绑定（setup 未 return 的闭包变量读不到）；`call` 返回 undefined / null 时标明「方法已执行，空返回 ≠ 失败」，以 DOM / 接口验证副作用。
+
 ## 1.35.0 改了什么（一次「Node-RED 流程编辑」任务：末尾分号、连线导出、F5 丢现场、css 重复图）
 
 任务：在 ESB `BOMAdd` 设计器里按设计改节点/连线，只改不保存。过程中被 4 个工具链问题拖住：
@@ -630,4 +639,3 @@ Remove-Item "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Code Cache\js" -R
 10. **`diag`** 一条命令回答"这个标签能不能 eval / content script 注没注入"。
 11. **页面函数合并成 `page.js` 一份**。以前 content.js 和 executor.js 各抄一份，改一处忘另一处就会出现"F5 前后行为不一样"。
 12. 顺手修的：flow 里嵌套 `type` 步骤的密码以前没脱敏；`screenshot` 支持 `selector`/`clip`/`scale` 局部截图；`query` 会推荐 `text` 定位；结果里带 `tabVia` 说明标签是怎么选出来的。
-

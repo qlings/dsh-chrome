@@ -18,8 +18,10 @@
  */
 
 import './page.js'
+import { reloadTab } from './reload.js'
 import * as cdp from './cdp.js'
 import { selectRows, ALL_ROWS, MAX_MERGE } from './netlog.js'
+import { probeRid, parseProbeRid, isProbeRid, pickProbeRow } from './probe-ids.js'
 import { readTabEvents } from './tabevents.js'
 
 const P = globalThis.__dshPage || {}
@@ -489,76 +491,6 @@ async function readProbeAll(tabId) {
       con: (p.data && p.data.con) ? p.data.con.length : 0,
     })),
   }
-}
-
-/**
- * 探针行的「跨帧唯一 id」：`p34` 是**每帧独立编号**的，同一个标签页里 f101 和 f102
- * 可以各有一条 p34。1.21.0 起回执里显示成 `f101:p34`，networkDetail / replay 也认这种写法。
- * （2026-11-30 查退库接口时踩过：查 f101 的 `#p34` 拿到了 f102 的 GET /flow/nodes，白跑一轮。）
- *
- * 1.25.0：**顶层帧也带前缀**（`f0:p4`）。以前 f0 只显示裸 `p4`，而 iframe 里的 p4 是
- * 另一条请求——2026-12-01 查 MOM 菜单接口时，把顶层的 `#p4` 写成 `f4:p4` 去取，
- * 静默拿到了 f4 的 `GET /api/v1/bi/weather`，白跑一轮。
- */
-const probeRid = (row) => {
-  if (!row || !row.id) return ''
-  const fid = Number(row.frameId || 0)
-  return `f${fid}:${row.id}`
-}
-
-/** 解析 requestId：`f101:p34` / `101:p34` / `p34`。不带帧前缀时 frameId 为 null。 */
-const parseProbeRid = (raw) => {
-  const s = String(raw == null ? '' : raw).trim()
-  const m = /^(?:f|frame)?(\d+):(p\d+)$/i.exec(s)
-  if (m) return { frameId: Number(m[1]), id: m[2] }
-  return { frameId: null, id: s }
-}
-
-/** 这个 requestId 是不是页面探针的（pN 或 f101:pN）。 */
-const isProbeRid = (raw) => /^(?:f|frame)?\d+:p\d+$/i.test(String(raw == null ? '' : raw).trim()) || /^p\d+$/i.test(String(raw == null ? '' : raw).trim())
-
-/**
- * 在探针行里定位一条。调用方已经把 filter / frame 过滤过了。
- * 同名 id 落在多个帧里时**不猜**，抛 MULTI_MATCH 并把候选摆出来。
- */
-function pickProbeRow(rows, p) {
-  const list = Array.isArray(rows) ? rows : []
-  let row = null
-  let ambiguous = []
-  const wantId = p.requestId ? parseProbeRid(p.requestId) : null
-  if (wantId && wantId.id) {
-    const hits = list.filter((r) => String(r.id || '') === wantId.id
-      && (wantId.frameId == null || Number(r.frameId || 0) === wantId.frameId))
-    if (hits.length > 1) {
-      const frames = new Set(hits.map((r) => Number(r.frameId || 0)))
-      if (frames.size > 1) {
-        ambiguous = hits
-      } else {
-        row = hits[hits.length - 1]
-      }
-    } else {
-      row = hits[0] || null
-    }
-  }
-  if (ambiguous.length) {
-    const cands = ambiguous.slice(0, 6).map((r) => `${probeRid(r)} ${r.method || ''} ${r.status == null ? '?' : r.status} ${String(r.url || '').slice(0, 120)}`)
-    throw Object.assign(
-      new Error(`requestId "${p.requestId}" 在多个帧里各有一条，不知道该取哪条：\n  ${cands.join('\n  ')}\n用 f<frameId>:${parseProbeRid(p.requestId).id} 指明帧，或加 frame 参数。`),
-      { errorCode: 'MULTI_MATCH', candidates: cands },
-    )
-  }
-  // 1.25.0：带了帧前缀、但同号探针在别的帧也有 —— 记下来，回执里提醒「别抄错帧」。
-  // 这次的坑就是照 `#p4`（顶层）去查，却写成 `f4:p4`，静默拿到 f4 的天气接口。
-  if (row && wantId && wantId.frameId != null) {
-    const others = list.filter((r) => r && String(r.id || '') === wantId.id && Number(r.frameId || 0) !== wantId.frameId)
-    if (others.length) {
-      row.sameIdElsewhere = others.slice(0, 4).map((r) => `${probeRid(r)} ${r.method || ''} ${r.status == null ? '?' : r.status} ${String(r.url || '').slice(0, 120)}`)
-    }
-  }
-  if (!row && p.index != null) row = list[list.length - 1 - Math.max(0, Number(p.index) || 0)] || null
-  // 只在没指定 requestId 时才允许「最后一条」兜底：指定了 id 还兜底等于又指错。
-  if (!row && !p.requestId && list.length) row = list[list.length - 1]
-  return row
 }
 
 /**
@@ -1176,9 +1108,8 @@ export async function runCommand(cmd) {
 
       case 'reload': {
         const { tab, via: v } = await loc(); via = v
-        await chrome.tabs.reload(tab.id, { bypassCache: p.bypassCache === true })
-        await waitTabReady(tab.id, Number(p.timeoutMs) || 20000)
-        data = { ok: true, tab: tabBrief(await chrome.tabs.get(tab.id)) }
+        data = await reloadTab(chrome.tabs, tab.id, p)
+        if (data.tab) data.tab = tabBrief(data.tab)
         break
       }
 
@@ -1698,7 +1629,10 @@ export async function runCommand(cmd) {
         if (p.frame != null) rows = rows.filter((r) => Number(r.frameId || 0) === Number(p.frame))
         const row = pickProbeRow(rows, p)
         if (!row) {
-          throw cdpMiss || Object.assign(new Error('网络缓冲和页面探针里都没有匹配的请求'), { errorCode: 'NOT_FOUND' })
+          const ridHint = p.requestId
+            ? `（requestId=${p.requestId}：可能已被挤出探针最近 200 条缓冲，或页面重载后旧记录失效；请重新 networkLog 取当前 id，别凭记忆重打旧 p 号）`
+            : ''
+          throw cdpMiss || Object.assign(new Error('网络缓冲和页面探针里都没有匹配的请求' + ridHint), { errorCode: 'NOT_FOUND' })
         }
         data = {
           ok: true, source: 'probe', fromProbe: true,

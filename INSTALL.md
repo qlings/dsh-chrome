@@ -1,5 +1,7 @@
 # 安装说明
 
+本地开发版以 package.json 和 extension/manifest.json 为准。下文的版本示例和下载链接对应发行包。使用本地源码目录无需发布，运行中的版本用 status 与 diag 核对。
+
 面向使用者。装完你会得到：DSH 里多一个 `chrome` 工具，Chrome 里多一只「手」。
 
 - 只想用、不想读代码 → 本文即可。

@@ -109,6 +109,8 @@ export function uniqueRows(rows) {
       if (prev.id != null && prev.id !== row.id) prev.firstId = prev.firstId || prev.id
       prev.id = row.id
     }
+    // 1.36.0：探针 id 还要带文档标识一起换到最新一条，不然折叠行的 rid 会指向旧文档。
+    if (row.probeDoc != null) prev.probeDoc = row.probeDoc
     if (row.rid != null) {
       if (prev.rid != null && prev.rid !== row.rid) prev.firstRid = prev.firstRid || prev.rid
       prev.rid = row.rid
@@ -139,6 +141,17 @@ export function fold(rows) {
       prev.repeat = (prev.repeat || 1) + 1
       prev.firstTs = prev.firstTs || prev.ts
       prev.ts = row.ts
+      // 1.36.0：xN 折叠行以最新一次的时间为准，探针定位符也得跟到最新一条——
+      // 否则页面在这几次调用之间重载过时，旧 id 会指向已经不存在的旧文档。
+      if (row.id != null) {
+        if (prev.id != null && prev.id !== row.id) prev.firstId = prev.firstId || prev.id
+        prev.id = row.id
+      }
+      if (row.rid != null) {
+        if (prev.rid != null && prev.rid !== row.rid) prev.firstRid = prev.firstRid || prev.rid
+        prev.rid = row.rid
+      }
+      if (row.probeDoc != null) prev.probeDoc = row.probeDoc
       if (row.body) prev.body = row.body
       if (row.requestHeaders) prev.requestHeaders = row.requestHeaders
       continue
@@ -147,7 +160,7 @@ export function fold(rows) {
   }
   // repeat 恒为 1 的脏字段去掉，回执干净些
   for (const row of out) {
-    if (row.repeat === 1) { delete row.repeat; delete row.firstTs }
+    if (row.repeat === 1) { delete row.repeat; delete row.firstTs; delete row.firstId; delete row.firstRid }
   }
   return out
 }

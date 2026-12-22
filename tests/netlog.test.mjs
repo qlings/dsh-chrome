@@ -5,7 +5,7 @@
  * 必须先在**整个缓冲**里过滤，再取最新 N 条；以前是先截断再过滤，
  * 结果缓冲里明明有的请求会过滤成 0 条。
  */
-import { selectRows, fold, DEFAULT_SHOW, MAX_SHOW } from '../extension/netlog.js'
+import { selectRows, uniqueRows, fold, DEFAULT_SHOW, MAX_SHOW } from '../extension/netlog.js'
 
 let fails = 0
 const ok = (cond, name, extra) => {
@@ -133,6 +133,33 @@ console.log('9) unique 在 limit 之前生效（先数清接口数，再截断�
   ok(r.matched === 4, '去重后一共 4 个接口', r.matched)
   ok(r.truncated === false, '4 < limit 10，不算截断')
   ok(r.rows.length === 4, '4 条都在')
+}
+
+console.log('10) 折叠行带最新 probeDoc / rid（1.36.0：重载后旧探针 id 不能留在折叠行上）')
+{
+  const rows = [
+    { ts: 1001, method: 'POST', url: 'http://x/api/same', status: 200, id: 'p5', rid: 'f0:p5@olddoc', probeDoc: 'olddoc' },
+    { ts: 1002, method: 'POST', url: 'http://x/api/same', status: 200, id: 'p6', rid: 'f0:p6@newdoc', probeDoc: 'newdoc' },
+  ]
+  const u = uniqueRows(rows)[0]
+  ok(u.id === 'p6' && u.rid === 'f0:p6@newdoc' && u.probeDoc === 'newdoc', 'unique 合并后 id/rid/probeDoc 都是最新一条', u)
+  ok(u.firstId === 'p5' && u.firstRid === 'f0:p5@olddoc', 'firstId / firstRid 留旧的用来对照')
+
+  const f = fold(rows)[0]
+  ok(f.repeat === 2, 'fold 相邻重复仍折叠')
+  ok(f.id === 'p6' && f.rid === 'f0:p6@newdoc' && f.probeDoc === 'newdoc', 'fold 合并后 id/rid/probeDoc 也是最新一条', f)
+  ok(f.firstId === 'p5' && f.firstRid === 'f0:p5@olddoc', 'fold 的 firstId / firstRid 留旧的')
+
+  const single = fold([rows[0]])[0]
+  ok(single.id === 'p5' && !('firstId' in single) && !('firstRid' in single), '没有重复时 single 行不带 first* 脏字段')
+
+  // 没有 probeDoc 的 CDP 行保持原样（不能凭空造出 @）
+  const cdpRows = [
+    { ts: 1001, method: 'GET', url: 'http://x/c', status: 200, id: 'req-1' },
+    { ts: 1002, method: 'GET', url: 'http://x/c', status: 200, id: 'req-2' },
+  ]
+  const c = fold(cdpRows)[0]
+  ok(c.id === 'req-2' && c.probeDoc === undefined && c.rid === undefined, 'CDP 行不会被加 probeDoc/rid', c)
 }
 
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')

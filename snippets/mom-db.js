@@ -1,8 +1,8 @@
 /**
- * mom-db.js — MOM BI 只读查询助手
+ * mom-db.js — MOM BI 查询助手
  *
  * 用法（在已登录 MOM 的页面里跑一次片段）：
- *   await __db.query("select count(*) as c from v_lim_process_cp")
+ *   await __db.read("select count(*) as c from v_lim_process_cp")
  *   await __db.count('v_lim_process_cp')          // 直接返回数字
  *   await __db.distinct('v_lim_process_cp','insp_source_name')
  *   await __db.one("select * from v_lim_process_cp limit 1")
@@ -13,8 +13,8 @@
  *   await __db.columns('bsm_work_order_activity')  // 列名 + 类型（空表也能列）
  *   await __db.columns('bsm_pm_bom_info','hiamom') // 指定 schema，避免同名表混在一起
  *
- * 只做查询（POST /api/v1/bi/querydata）。建视图/改数据请显式用 __db.query('create view ...')，
- * 并自己确认影响与回滚；默认不重试写操作。
+ * 报表用 __db.read(sql) 做保守查询预检。服务端仍需只读权限。
+ * 兼容入口 __db.query(sql) 仅做单语句检查，有业务授权的写入才可使用。
  */
 (() => {
   const T = () => localStorage.getItem('m5_token') || ''
@@ -52,6 +52,34 @@
     return s
   }
 
+  function checkBiRead(sql) {
+    function reject(reason) {
+      throw Object.assign(new Error('MOM 查询预检未通过，' + reason), { errorCode: 'BI_READ_ONLY' })
+    }
+    if (typeof sql !== 'string') reject('需要 SQL 文本')
+    const query = sql.trim().replace(/;$/, '').trim()
+    if (!/^(select|with)\b/i.test(query) || /[;\\$\x00]|--|\/\*|\*\//.test(query)) {
+      reject('只接受单条 SELECT 或 WITH SELECT，省略注释和特殊转义')
+    }
+    // 仅接受成对引号与标准双写转义。保留占位防止漏掉带引号的函数名。
+    const text = query.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, x => x[0] === "'" ? ' ? ' : ' @ ')
+    if (/['"]/.test(text) || !/\bselect\b/i.test(text) ||
+        /\b(insert|update|delete|merge|into|create|alter|drop|truncate|copy|call|do|grant|revoke|execute|prepare|set|reset|lock|listen|notify|unlisten|vacuum|analyze|refresh|reindex|for|operator|nextval|setval)\b/i.test(text)) {
+      reject('语句不完整或包含写入、管理或锁定操作')
+    }
+    const allowed = new Set(('select as in exists not and or where with distinct on from when then else over filter by having ' +
+      'current_database current_schema now clock_timestamp date_trunc extract date_part to_char to_date to_timestamp ' +
+      'count sum avg min max coalesce nullif greatest least abs round floor ceil cast trim btrim lower upper length ' +
+      'substring replace concat concat_ws string_agg array_agg chr row_number rank dense_rank ntile lag lead ' +
+      'numeric decimal varchar timestamp time').split(' '))
+    for (const m of text.matchAll(/([^\s(),+\-*/%<>=!|&^~:]+)\s*\(/gu)) {
+      if (!allowed.has(m[1].toLowerCase()) || /\.\s*$/.test(text.slice(0, m.index))) {
+        reject('只允许常用报表函数，复杂查询请用经过核实的只读数据库连接')
+      }
+    }
+    return query
+  }
+
   const query = async (sql) => {
     const s = guard(sql)
     const r = await fetch('/api/v1/bi/querydata', {
@@ -68,6 +96,8 @@
     if (obj.code !== 0) throw new Error(sqlHint(String(obj.msg || 'BI 查询失败'), s))
     return obj.data || []
   }
+
+  const read = async sql => query(checkBiRead(sql))
 
   const count = async (rel) => {
     const rows = await query('select count(*) as c from ' + rel)
@@ -141,10 +171,10 @@
     )
   }
 
-  window.__db = { query, count, distinct, one, tables, tablesFull, schemas, comments, columns, guard }
+  window.__db = { read, query, count, distinct, one, tables, tablesFull, schemas, comments, columns, guard }
   return {
     ok: true,
     helper: 'window.__db',
-    methods: ['query', 'count', 'distinct', 'one', 'tables', 'tablesFull', 'schemas', 'comments', 'columns', 'guard'],
+    methods: ['read', 'query', 'count', 'distinct', 'one', 'tables', 'tablesFull', 'schemas', 'comments', 'columns', 'guard'],
   }
 })()
