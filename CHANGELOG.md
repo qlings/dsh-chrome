@@ -16,6 +16,12 @@
 
 升级注意：本次仅改 `snippets/mom-db.js`、`SKILL.md`、`CHANGELOG.md` 和版本号（package/manifest/page/lib 同步）；把仓库 `snippets/mom-db.js` 同步到 `~/.dsh/chrome/snippets/mom-db.js` 后重新调用 `mom-db` 片段即可，无需重载扩展或重启宿主。未改扩展交互、未新增 Chrome 权限。
 
+补充（2026-12-23，生产制造单报工接口文档任务）：
+
+- `fetch` 的 `authFrom` 以前会吞掉读取 localStorage 的 eval 错误（`.catch(() => null)`），`tabId` 已关闭时报成“取不到令牌……本次读的是活动标签”；现在保留 `TAB_NOT_FOUND` / `EVAL_*` 等真实 errorCode，直接报给调用方。
+- `type` 把填值参数写成 `text`（应为 `value`）时，旧逻辑会把空串写进输入框，看起来像“Vue 受控输入填不进去”；现在直接返回 `BAD_ARGS` 并提示改用 `value`，不会调用扩展。
+- `SKILL.md` / `references/tables-dialogs.md` 补 MOM `HSingleTable` 选行、筛选按钮、`type` 参数和请求体核验配方；新增 `tests/type-guard-auth.test.mjs`。
+
 ## 1.36.0 改了什么（帆软报表验证、探针 id 防重与 Vue 回执）
 
 - 状态区分轮询间隙、在途命令和失联。短暂间隙免救援。

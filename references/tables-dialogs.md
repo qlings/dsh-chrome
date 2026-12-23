@@ -41,6 +41,27 @@
 - **点行也不亮**：看行的 key。`rowKeyFn(row)` 为 `null`/`undefined` 时所有行同键，永远勾不上——常见于接口没返回 `id`/`code`（只有 `metricsId`/`metricsCode` 之类）。用 `vue` 的 `findKey:"clickRow"` 看行数据字段，或 `eval` 读 `row`。
 - 这种弹窗里的表常在**另一个 Vue 应用**里（`createApp` 挂载）：`vue` 要 1.26.0+ 的 `scope:"all"` 才看得到，见 `references/vue-call.md` §1.1。
 
+## 3.2 MOM HSingleTable：先选行再点按钮、`type` 填 value 不是 text（2026-12-23 实测）
+
+在 MOM「生产制造单」（`BSM_productManufactureOrder`）上实测：
+
+- `rows` 里的 `[ ] rN｜…` 是选择框状态。**只 `click` 整行只会高亮，不一定选中**，「报工」等工具条按钮仍然 disabled，点它会报 `ELEMENT_DISABLED`。
+  正确：先 `selectRow`（`rowText:"SA01261217103"`，默认 `in:"tbody tr"`）或 `check` 行内 checkbox，再点按钮；按钮用 `outline` 里的 button `ref`。
+- **`click text:"筛选"` 可能点到同文字的外层 `<div>`**：本次点后 query 仍发出 `conditions:"[]"`，筛选没有生效。用 `outline` 的 `button 筛选` ref 点，点完立刻用 `networkDetail` 看请求体，确认 `conditions` 真的带上了。
+- **`type` 的填值参数是 `value`，不是 `text`**（`text` 是 `click` 按文字定位的参数）。如果写成
+  `{"action":"type","ref":"e2","text":"SA01261217103"}`，`value` 缺省为空串，会把输入框清空——看起来像"填了又没了 / 对 Vue 受控输入不生效"。
+  正确写法：`{"action":"type","ref":"e2","value":"SA01261217103","verify":true}`。填完用 `eval` 读 `input.value` 确认；Vue 页面如果仍被清空，可兜底用原生 setter + 派发事件：
+
+  ```js
+  (()=>{const e=document.querySelector('[data-dsh-ref="e2"]');
+    e.value='SA01261217103';
+    e.dispatchEvent(new Event('input',{bubbles:true}));
+    e.dispatchEvent(new Event('change',{bubbles:true}));
+    return e.value})()
+  ```
+
+  最后用 `networkDetail` 看真实请求体里的 `batchNum`/`conditions`，别只看回执的“已回读校验”。
+
 ## 4. 禁用按钮
 
 1.16.0 起，点到 `disabled` / `aria-disabled="true"`（含祖先）会直接返回：

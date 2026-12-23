@@ -115,6 +115,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | 无状态元素 | `click` + `ref` / `selector` / `text`（同名多个给 `index` 或 `exact:true`） |
 | 有状态（勾选/开关） | `check`（幂等），`rowText`+`in`+`target`；先 `isChecked` 盘点 |
 | 选中表格某一行 | `selectRow`（`rowText:"批次号/行文字"`），自动点行内 radio/checkbox 并校验 |
+| MOM HSingleTable 搜索/选行 | 先 `selectRow` 选中行再点工具条按钮（只点整行只高亮）；`type` 填值用 `value` 不是 `text`；「筛选」用 outline 的 button ref，点后 `networkDetail` 核请求体。详见 `references/tables-dialogs.md` §3.2 |
 | 按行定位 | `rowText` + `rowMatch:"equals"`；命中多行可加 `index`（1.16.0 起支持） |
 | 禁用元素 | 1.16.0 起直接报 `ELEMENT_DISABLED`，不再假装点成功；确要硬点加 `force:true` |
 | 浮层/下拉 | 选择器加 `:not([style*="display: none"])`，或先筛可见元素再给 ref |
