@@ -12,6 +12,10 @@
  *   await __db.comments('bsm_work_order_activity') // 字段中文注释：定表最快的一步
  *   await __db.columns('bsm_work_order_activity')  // 列名 + 类型（空表也能列）
  *   await __db.columns('bsm_pm_bom_info','hiamom') // 指定 schema，避免同名表混在一起
+ *   await __db.columnsFull('bd_materialclassify','public') // 类型/可空/默认值/注释（pg_catalog 小查询，失败自动重试1次）
+ *   await __db.indexes('bd_materialclassify','public')     // 索引/唯一/主键定义
+ *   await __db.constraints('bd_materialclassify','public') // PK/UNIQUE/FK/CHECK 约束
+ *   await __db.rowCounts('bd_materialclassify','public')   // 用安全引用标识符的 count(*)；返回数字
  *
  * 报表用 __db.read(sql) 做保守查询预检。服务端仍需只读权限。
  * 兼容入口 __db.query(sql) 仅做单语句检查，有业务授权的写入才可使用。
@@ -171,10 +175,96 @@
     )
   }
 
-  window.__db = { read, query, count, distinct, one, tables, tablesFull, schemas, comments, columns, guard }
+  // 2026-12-23 实测：information_schema.columns 和部分 pg_class 宽查询会被 BI 网关直接重置。
+  // 下列元数据 helper 只走小范围 pg_catalog 等值查询，单表/单 schema；偶发重置自动重试1次。
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const catalogQuery = async (sql, label) => {
+    let lastErr
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await query(sql)
+      } catch (e) {
+        lastErr = e
+        if (attempt === 0) await sleep(350)
+      }
+    }
+    const detail = lastErr && lastErr.message ? lastErr.message : String(lastErr)
+    throw new Error(label + '失败（已重试1次；使用单表 pg_catalog 等值查询仍被重置时，请确认 BI 只读权限并缩小 schema/表范围）：' + detail)
+  }
+  // 仅用于 rowCounts 的 SQL 标识符引用；不接受任意 SQL 片段。
+  const quoteIdent = s => '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"'
+
+  // 列名 + 类型 + 是否可空 + 默认表达式 + 注释。建议传 schema；不传时排除系统 schema 并返回 schema 字段。
+  const columnsFull = async (rel, schema) => {
+    const schemaFilter = schema
+      ? ' and n.nspname = ' + q(schema)
+      : " and n.nspname not in ('pg_catalog','information_schema')"
+    return catalogQuery(
+      'select n.nspname as schema, a.attnum, a.attname as name, ' +
+        'format_type(a.atttypid, a.atttypmod) as type, ' +
+        '(not a.attnotnull) as nullable, ' +
+        'pg_get_expr(ad.adbin, ad.adrelid) as default_value, ' +
+        'col_description(a.attrelid, a.attnum) as comment ' +
+        'from pg_attribute a ' +
+        'join pg_class c on c.oid = a.attrelid ' +
+        'join pg_namespace n on n.oid = c.relnamespace ' +
+        'left join pg_attrdef ad on ad.adrelid = a.attrelid and ad.adnum = a.attnum ' +
+        "where c.relkind in ('r','v','m','p','f') and c.relname = " + q(rel) + schemaFilter +
+        ' and a.attnum > 0 and not a.attisdropped order by n.nspname, a.attnum',
+      '列元数据查询'
+    )
+  }
+
+  // 索引/唯一/主键：定义来自 pg_get_indexdef，is_unique/is_primary 直接来自 pg_index。
+  const indexes = async (rel, schema) => {
+    const schemaFilter = schema
+      ? ' and n.nspname = ' + q(schema)
+      : " and n.nspname not in ('pg_catalog','information_schema')"
+    return catalogQuery(
+      'select n.nspname as schema, t.relname as table_name, i.relname as index_name, ' +
+        'x.indisunique as is_unique, x.indisprimary as is_primary, ' +
+        'x.indisvalid as is_valid, (x.indpred is not null) as is_partial, ' +
+        'pg_get_indexdef(x.indexrelid) as definition ' +
+        'from pg_index x ' +
+        'join pg_class t on t.oid = x.indrelid ' +
+        'join pg_class i on i.oid = x.indexrelid ' +
+        'join pg_namespace n on n.oid = t.relnamespace ' +
+        'where t.relname = ' + q(rel) + schemaFilter + ' order by n.nspname, i.relname',
+      '索引查询'
+    )
+  }
+
+  // PK/UNIQUE/FK/CHECK/EXCLUDE 等约束定义。无约束时返回 []（不等于表可写/业务无校验）。
+  const constraints = async (rel, schema) => {
+    const schemaFilter = schema
+      ? ' and n.nspname = ' + q(schema)
+      : " and n.nspname not in ('pg_catalog','information_schema')"
+    return catalogQuery(
+      'select n.nspname as schema, c.relname as table_name, con.conname as constraint_name, ' +
+        'con.contype as constraint_type, pg_get_constraintdef(con.oid) as definition ' +
+        'from pg_constraint con ' +
+        'join pg_class c on c.oid = con.conrelid ' +
+        'join pg_namespace n on n.oid = c.relnamespace ' +
+        'where c.relname = ' + q(rel) + schemaFilter + ' order by n.nspname, con.conname',
+      '约束查询'
+    )
+  }
+
+  // 精确 count(*)（非估算）。schema 可选；返回数字，适合探针前后/并发核对时作为辅助指标。
+  const rowCounts = async (rel, schema) => {
+    const qualified = (schema ? quoteIdent(schema) + '.' : '') + quoteIdent(rel)
+    const rows = await catalogQuery('select count(*)::bigint as total from ' + qualified, '行数统计')
+    return rows && rows[0] ? Number(rows[0].total) : null
+  }
+
+  window.__db = {
+    read, query, count, distinct, one, tables, tablesFull, schemas, comments, columns, guard,
+    columnsFull, indexes, constraints, rowCounts,
+  }
   return {
     ok: true,
     helper: 'window.__db',
-    methods: ['read', 'query', 'count', 'distinct', 'one', 'tables', 'tablesFull', 'schemas', 'comments', 'columns', 'guard'],
+    methods: ['read', 'query', 'count', 'distinct', 'one', 'tables', 'tablesFull', 'schemas', 'comments', 'columns', 'guard',
+      'columnsFull', 'indexes', 'constraints', 'rowCounts'],
   }
 })()

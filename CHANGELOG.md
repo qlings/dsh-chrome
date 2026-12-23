@@ -2,6 +2,20 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.37.0 改了什么（MOM 元数据查询助手：可空、默认、索引与约束）
+
+任务：批量做 MOM 内部接口文档时，需要核对 DTO 之外的 DB 真约束。`information_schema.columns`、部分 `pg_class` 宽查询和 `__db.tablesFull()` 被 BI 网关重置，只能每次手写 `pg_attribute`/`pg_attrdef`/`pg_index`/`pg_constraint`；旧 `columns()` 只有列名和类型。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| 列可空/默认/注释需要手拼系统表 | `information_schema.columns` 失败，只能多轮小查询拼 | `mom-db.js` 新增 `__db.columnsFull('表名','schema?')`：返回 schema/attnum/name/type/nullable/default_value/comment |
+| 索引/唯一/约束看不到 | 只能在外部脚本里反复查 `pg_index`/`pg_constraint` | 新增 `__db.indexes(...)`（含 is_unique/is_primary/is_valid/is_partial/definition）和 `__db.constraints(...)`（PK/UNIQUE/FK/CHECK 等） |
+| BI 偶发重置无重试与诊断 | 小范围等值查询失败就直接 `Failed to fetch` | 元数据 helper 用单表 `pg_catalog` 等值查询，自动重试 1 次；仍失败时报“已重试1次…确认只读权限/缩小schema表范围”并保留底层错误；另加标识符安全引用的 `__db.rowCounts(...)` |
+
+自测：`node --check snippets/mom-db.js`；新增 `tests/mom-db-catalog.test.mjs` 覆盖导出、pg_catalog SQL、单引号/双引号转义、一次重试成功、重试耗尽诊断与 rowCounts 返回数字；原有 `tests/report.test.mjs` 的 BI 只读预检比对保持通过。片段在已登录 MOM 标签只读实际调用 `columnsFull/indexes/constraints/rowCounts('bd_materialclassify','public')` 冒烟。
+
+升级注意：本次仅改 `snippets/mom-db.js`、`SKILL.md`、`CHANGELOG.md` 和版本号（package/manifest/page/lib 同步）；把仓库 `snippets/mom-db.js` 同步到 `~/.dsh/chrome/snippets/mom-db.js` 后重新调用 `mom-db` 片段即可，无需重载扩展或重启宿主。未改扩展交互、未新增 Chrome 权限。
+
 ## 1.36.0 改了什么（帆软报表验证、探针 id 防重与 Vue 回执）
 
 - 状态区分轮询间隙、在途命令和失联。短暂间隙免救援。
