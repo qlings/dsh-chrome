@@ -87,6 +87,17 @@ console.log('6) frame 过滤 + method 全等 + 大小写')
     { ...row(3, 'http://x/c'), method: 'GET', frameId: 0 },
   ]
   ok(selectRows(rows, { frame: 12 }).rows.length === 1, 'frame=12 只剩 1 条')
+  // CDP 行没有 webNavigation 数字 frameId（CDP frameId 是字符串，不是一套编号）。
+  // networkLog 传 includeUnknownFrame 后要保留它，否则 iframe 里按 frame 过滤会把失败请求漏掉。
+  const mixed = [
+    { ...row(4, 'http://x/probe'), frameId: 12 },
+    { ...row(5, 'http://x/cdp-failed'), status: null, failed: 'net::ERR_CONNECTION_RESET' },
+    { ...row(6, 'http://x/cdp-ok'), status: 200 },
+  ]
+  ok(selectRows(mixed, { frame: 12 }).rows.length === 1, '默认 frame 过滤仍严格')
+  const withUnknown = selectRows(mixed, { frame: 12, includeUnknownFrame: true })
+  ok(withUnknown.rows.length === 2 && withUnknown.unknownFrameKept === 1,
+    'includeUnknownFrame 只保留无 frameId 的 CDP 失败行并计数（成功行不混进来）', withUnknown)
   ok(selectRows(rows, { filter: 'get' }).rows.length === 1, '按 method 全等能命中')
   ok(selectRows(rows, { filter: 'HTTP://X/A' }).rows.length === 1, 'URL 过滤大小写不敏感')
 }

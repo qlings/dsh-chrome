@@ -31,7 +31,7 @@ function makeContext({ tabs, nodes, links = [], rects = {}, chart = { left: 0, t
   return { RED, document, byId }
 }
 
-test('flow-health: all nodes offscreen is P0 and env/debug/coordinate risks are reported', () => {
+test('flow-health: all nodes offscreen is P0 and env/debug/coordinate risks are reported', async () => {
   const tab = { id: 'tabA', label: '订单计划_新增', type: 'tab', disabled: false, env: [] }
   const fn = {
     id: 'f1', type: 'function', z: tab.id, name: '组装授权码请求', x: 4080, y: 4460, outputs: 1, wires: [[]],
@@ -50,7 +50,7 @@ test('flow-health: all nodes offscreen is P0 and env/debug/coordinate risks are 
     d1: { left: 4500, top: 4400, right: 4660, bottom: 4430, width: 160, height: 30 },
   }
   const { RED, document } = makeContext({ tabs: [tab], nodes, links, rects })
-  const r = run(RED, document)
+  const r = await run(RED, document)
   const codes = r.findings.map(x => x.code)
   assert.ok(codes.includes('active_flow_offscreen'), codes.join(','))
   assert.ok(codes.includes('env_ref_not_in_flow'), codes.join(','))
@@ -67,7 +67,7 @@ test('flow-health: all nodes offscreen is P0 and env/debug/coordinate risks are 
   assert.equal(r.sensitiveDebug[0].from, '06 GET Login')
 })
 
-test('flow-health: visible nodes with declared flow env report no new findings', () => {
+test('flow-health: visible nodes with declared flow env report no new findings', async () => {
   const tab = { id: 'tabB', label: '正常流程', type: 'tab', disabled: false, env: [{ name: 'MY_KEY', value: 'x' }] }
   const fn = {
     id: 'f2', type: 'function', z: tab.id, name: '正常函数', x: 140, y: 110, outputs: 1, wires: [[]],
@@ -75,7 +75,7 @@ test('flow-health: visible nodes with declared flow env report no new findings',
   }
   const rects = { f2: { left: 100, top: 90, right: 300, bottom: 130, width: 200, height: 40 } }
   const { RED, document } = makeContext({ tabs: [tab], nodes: [fn], rects })
-  const r = run(RED, document)
+  const r = await run(RED, document)
   const codes = r.findings.map(x => x.code)
   assert.ok(!codes.includes('active_flow_offscreen'))
   assert.ok(!codes.includes('env_ref_not_in_flow'))
@@ -87,7 +87,7 @@ test('flow-health: visible nodes with declared flow env report no new findings',
   assert.deepEqual(r.flowEnvNames, ['MY_KEY'])
 })
 
-test('flow-health: unrelated non-sensitive debug and visual wire regression still behave', () => {
+test('flow-health: unrelated non-sensitive debug and visual wire regression still behave', async () => {
   const tab = { id: 'tabC', label: '普通流程', type: 'tab', disabled: false, env: [] }
   const a = { id: 'a', type: 'function', z: tab.id, name: '普通函数', x: 100, y: 100, outputs: 1, wires: [[]], func: 'return msg;' }
   const d = { id: 'd', type: 'debug', z: tab.id, name: 'debug 普通', x: 300, y: 100, outputs: 0, wires: [] }
@@ -97,7 +97,56 @@ test('flow-health: unrelated non-sensitive debug and visual wire regression stil
     d: { left: 300, top: 80, right: 460, bottom: 120, width: 160, height: 40 },
   }
   const { RED, document } = makeContext({ tabs: [tab], nodes: [a, d], links, rects })
-  const r = run(RED, document)
+  const r = await run(RED, document)
   assert.ok(r.findings.some(x => x.code === 'visual_link_not_exported' && x.level === 'P0'))
   assert.ok(!r.findings.some(x => x.code === 'sensitive_debug'))
+})
+
+test('flow-health: stale page rev is P0 and node.wires drift is a warning', async () => {
+  const tab = { id: 'tabD', label: '订单计划_新增', type: 'tab', disabled: false, env: [] }
+  const live = { id: 'n1', type: 'function', z: tab.id, name: '节点1', x: 100, y: 100, outputs: 1, wires: [['old']], func: 'return msg;' }
+  const exported = { ...live, wires: [['new']] }
+  // reload 后内部节点的 wires 常态是 undefined；不应该报 stale。
+  const liveNoWires = { id: 'n2', type: 'function', z: tab.id, name: '节点2', x: 200, y: 100, outputs: 1, func: 'return msg;' }
+  const exportedNoWires = { ...liveNoWires, wires: [[]] }
+  const nodes = [live, liveNoWires]
+  const RED = {
+    nodes: {
+      eachWorkspace(fn) { fn(tab) },
+      eachNode(fn) { nodes.forEach(fn) },
+      filterNodes() { return nodes },
+      createCompleteNodeSet() { return [exported, exportedNoWires] },
+      filterLinks() { return [] },
+      dirty() { return true },
+      version() { return 'client-rev' },
+    },
+    workspaces: { active() { return tab.id } },
+    view: { scale() { return 1 }, scroll() { return [0, 0] } },
+  }
+  const document = {
+    querySelector() { return null },
+    getElementById() { return null },
+  }
+  const origFetch = globalThis.fetch
+  const origWindow = globalThis.window
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /^\/flow\/flows\?_=/)
+    return { ok: true, status: 200, json: async () => ({ rev: 'server-rev' }) }
+  }
+  globalThis.window = {}
+  try {
+    const r = await run(RED, document)
+    assert.ok(r.findings.some(x => x.code === 'stale_revision' && x.level === 'P0'))
+    assert.equal(r.versionCheck.ok, false)
+    assert.equal(r.versionCheck.server, 'server-rev')
+    assert.equal(r.exportCheck.nodeWiresStaleCount, 1)
+    assert.deepEqual(r.exportCheck.nodeWiresStale.map(x => x.id), ['n1'])
+    assert.ok(r.findings.some(x => x.code === 'node_wires_stale' && x.level === 'WARN'))
+    assert.ok(r.exportCheck.exportPayloadChars > 0)
+    assert.ok(r.exportCheck.exportPayloadBytes > 0)
+  } finally {
+    globalThis.fetch = origFetch
+    if (origWindow === undefined) delete globalThis.window
+    else globalThis.window = origWindow
+  }
 })

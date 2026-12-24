@@ -33,16 +33,19 @@ const isDup = (a, b) => Boolean(a) && Boolean(b)
  * @param {string} [opts.filter]  URL 子串（大小写不敏感）或 method 全等
  * @param {string} [opts.ignore]  URL 正则（大小写不敏感）：命中就整条不看，用来排掉心跳
  * @param {number} [opts.frame]   只要这个 frameId
+ * @param {boolean}[opts.includeUnknownFrame] 与 frame 一起用：CDP 的失败行没有 webNavigation 数字 frameId，保留并计数 unknownFrameKept（否则在 iframe 里按 frame 过滤会把失败请求也滤掉）
  * @param {boolean}[opts.collapse] 默认 true：相邻重复行折叠
  * @param {number} [opts.limit]   显示条数，默认 60，上限 400
  * @param {boolean}[opts.unique]  按 method+url 去重，只留最后一次（看「有哪些接口」而不是看重复次数）
- * @returns {{rows:Array, matched:number, total:number, ignored:number, folded:number, kept:number, truncated:boolean, filter:string, unique:boolean, uniqueDropped:number}}
+ * @returns {{rows:Array, matched:number, total:number, ignored:number, folded:number, kept:number, truncated:boolean, filter:string, unique:boolean, uniqueDropped:number, unknownFrameKept:number}}
  */
 export function selectRows(rows, opts = {}) {
   const list = Array.isArray(rows) ? rows : []
   const filter = String(opts.filter == null ? '' : opts.filter).trim()
   const needle = filter.toLowerCase()
   const wantFrame = opts.frame == null ? null : Number(opts.frame)
+  const includeUnknownFrame = opts.includeUnknownFrame === true
+  let unknownFrameKept = 0
 
   let ignoreRe = null
   if (opts.ignore) {
@@ -53,13 +56,22 @@ export function selectRows(rows, opts = {}) {
   let ignored = 0
   for (const row of list) {
     if (!row) continue
+    let unknownFrame = false
     if (needle) {
       const url = String(row.url || '').toLowerCase()
       const method = String(row.method || '').toLowerCase()
       if (!url.includes(needle) && method !== needle) continue
     }
-    if (wantFrame != null && Number(row.frameId || 0) !== wantFrame) continue
+    if (wantFrame != null) {
+      // CDP 的 frameId 是字符串、和 action=frames 的数字 frameId 不是一套编号。
+      // 因此 CDP 行没有 row.frameId；按 iframe 的数字 frame 过滤时会全部被丢掉，
+      // 连失败请求也不会出现。networkLog 传 includeUnknownFrame 后保留 CDP 的失败行并单列计数。
+      if (row.frameId == null && includeUnknownFrame && wantFrame !== 0 && row.failed) {
+        unknownFrame = true
+      } else if (Number(row.frameId || 0) !== wantFrame) continue
+    }
     if (ignoreRe && ignoreRe.test(String(row.url || ''))) { ignored++; continue }
+    if (unknownFrame) unknownFrameKept++
     kept.push(row)
   }
 
@@ -83,6 +95,7 @@ export function selectRows(rows, opts = {}) {
     filter,
     unique,
     uniqueDropped: kept.length - deduped.length,
+    unknownFrameKept,
   }
 }
 

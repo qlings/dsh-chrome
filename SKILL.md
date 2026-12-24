@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.38.0）
+# chrome —— 接管本机 Chrome（v1.39.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -64,7 +64,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   - `mom-menu-stats.js` —— 按菜单编码批量取数：`__menuData(code,title,link)`，以及分批续跑的 `localStorage.__all` + cursor 模式。
   - `mom-page-probe.js` —— 业务页体检：URL 参数 / `window.PAGECODE` / 实际调过的 `/api/v1/…` / 根组件 / **page.js 读不读 URL 参数**（`GetQueryString` 命中）。查「能不能靠地址带筛选」先跑它，省三次 fetch（1.25.0）。
   - `mom-lowcode-page.js` —— MOM v5 低代码页面助手（1.33.0）：`__lc.savePage({code,name,module,rule})` 只保存草稿并返回**设计器预览地址**（不发布）；`__lc.table/tabs/dialog/hourCol/col/row/input/buttons` 生成表格/页签/弹层/红色超时列；`__lc.q(sql)` 只读取数；`__lc.fc()` 列出页面/弹窗的 form-create 字段与 formData；1.33.0 新增 `__lc.field()`（字段定义）、`__lc.createModel()`（add→addList→createmodel 建模型/生成表）、`__lc.masterDetail()`（主表行点击→子表字段映射）、`__lc.importButton()`（表格导入按钮）。配合 skill `mom-lowcode-page-preview` 用。
-  - `flow-health.js` —— Node-RED/ESB 流程体检（只读）：在 `/flow/` 设计器 frame 里 `eval snippet:"flow-health"`，列 tab、http in/重复入口、wires 导出缺失、function/版本关键词命中；1.38.0 还检查**活动流程是否全部在视口外、`env.get` 是否未在流程 env 声明、活动 debug 是否接在登录/Token 等敏感上游、离群坐标**。配合 skill `esb-interface-backup` §2.4。
+  - `flow-health.js` —— Node-RED/ESB 流程体检（只读）：在 `/flow/` 设计器 frame 里 `eval snippet:"flow-health"`，列 tab、http in/重复入口、wires 导出缺失、function/版本关键词命中；1.38.0 检查**活动流程是否全部在视口外、`env.get` 是否未在流程 env 声明、活动 debug 是否接在登录/Token 等敏感上游、离群坐标**；1.39.0 增加 **页面 rev 与 `GET /flow/flows` 不一致（`stale_revision` P0）、`node.wires` 与导出 wires 不一致（`node_wires_stale`）、导出体积**；现在会 await 一次同源 GET 取 rev，要 `await eval` 或直接 `snippet:"flow-health"`。配合 skill `esb-interface-backup` §2.4。
 - `mom-db.js` —— MOM BI 查询助手（1.30.0，1.34.0 加 schema，1.37.0 加元数据 helper）：报表优先 `__db.read`，兼容 `__db.query/count/distinct/one`，外加定表用的 `__db.tables('like 模式')` / `__db.tablesFull('like 模式')`（带 schema）/ `__db.schemas()` / `__db.comments('表名','schema?')`（字段中文注释）/ `__db.columns('表名','schema?')`（空表也能列字段）。**元数据定约束优先用 1.37.0 的 `__db.columnsFull('表名','schema?')`（类型/可空/默认/注释）、`__db.indexes(...)`、`__db.constraints(...)`、`__db.rowCounts(...)`**：走小范围 `pg_catalog` 等值查询，偶发 BI 重置自动重试一次并给诊断，避免 `information_schema`/宽 `pg_class` 查询直接失败；带 42P01/42703 的排查提示。配合 skill `mom-database-ops` 用。
   - `dms-api.js` / `nr-list.js` / `nr-export.js` —— MOM 指标管理、Node-RED 导流程。
 - 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
@@ -143,6 +143,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   `[...document.querySelectorAll('span.el-tag.iframeTag')].find(e=>e.textContent.trim()==='指标数据').click()`；
   没打开过的页面用顶部菜单搜索框（placeholder「请输入关键字搜索菜单」）输入名字再点结果。
   **切页签不会刷新页面**，但 **F5 会**：frameId 全部作废、`window.__xxx` 也丢，重新 `frames` + 重跑 snippet。
+- **门户 reload 后 ESB 流程设计器 iframe 会消失**（2026-12-24 实测）：只剩首页，原 frameId 不能再点。开 `http://192.168.10.231:7077/esb/html/index.html` → 找目标接口行（如 `orderPlan/sync` / `订单计划_新增`）→ 勾该行 checkbox → 点顶部「设计」；会打开顶层 `http://192.168.10.231:7077/flow/?...#flow/<ws>` 设计器，不再是门户 iframe（少了 frame 参数）。
 - **多帧同名元素**：`click text:"X"` 会在所有同源 iframe 里找，门户里 5 个业务帧各有一份同名元素时就是 `MULTI_MATCH`。
   1.23.0 起候选会带帧标签 `〔iframe-id 或 src〕`，并提示「命中跨 N 个帧」；这时给 `click`/`query`/`type` 传 `frame:<id>` 就能限定单帧
   （`frames` 里标 `▶可见` 的就是当前前台页；只剩一个可见帧时回执会直接点名）。
@@ -157,10 +158,12 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 - 过滤是「先过滤再取最新 N 条」；`unique:true` 去重，`ignore` 排心跳。
 - **只看某个 iframe 的请求：`frame:<id>`**（先 `frames` 拿 id）。实测 MOM 门户一次 938 条收窄到 113 条，不用再靠行首 `f171` 肉眼筛；和 `filter`/`unique`/`ignore` 可以叠用。
+- **iframe 的 `frame` 过滤以前会漏 CDP 失败行（1.39.0 修）**：CDP 的 frameId 是字符串，和 `action=frames` 的数字 frameId 不是一套编号，所以 CDP 行没有 `frameId`。以前 `frame:<id>` 会把 CDP 行全滤掉——2026-12-24 保存 POST 失败时，`networkLog frame:91 filter:flows` 只剩探针的 GET，差点以为没发。现在 CDP 的 `failed` 行会留在结果里并写 `unknownFrameKept` 条数（普通 CDP 成功行仍按 frame 严格过滤）；要精确到帧看带 `f<数字>` 的探针行。
 - `networkDetail` 的 `filter` 默认**子串匹配**，`routeActivity/query` 会连 `queryActivityInfo` 一起命中：用 `match:"path"`（忽略 query 的路径相等）或 `match:"regex"`；命中多条时回执会列候选，`index` 就在**filter 命中集合**里数（0=最新，1.19.0 起候选的 index 可直接回传）。
 - 行尾 `#xxx` 是 CDP 的 requestId；页面探针行形如 `#f101:p34@k2x9ab12`：`f101` 是帧号，`p34` 是该帧内序号，`@` 后是**文档标识**（每次页面重载都会变）。引用时把这一整段（含 `@…`）照抄给 `requestId`；也兼容 `f101:p34`、`p34`、`p34@doc` 或 `{requestId:"p34",frame:101}`。**同一个 p 号在不同帧各有一条**，跨帧同名报 `MULTI_MATCH` 并列出候选，不猜。带了 `@文档标识` 却对不上当前探针时（页面重载过）报 `PROBE_STALE`，不会拿新文档的同号请求顶替——重新 `networkLog` 取最新 id 即可。
 - **顶层帧也带前缀（1.25.0）**：顶层探针行显示成 `#f0:p4`，以前是裸 `p4`。照裸 `p4` 手写成 `f4:p4` 会拿到 f4 里那条**完全不同的请求**（2026-12-01：`#p4` 是顶层 `menu_role_tree`，写成 `f4:p4` 拿到 f4 的 `GET /api/v1/bi/weather`）。现在 `networkDetail` 回执会写「帧：… · 探针 id f0:p4」，同号在别帧也有时还会列候选提醒。
 - **回执行尾的 `1234ms` 是耗时**（慢请求或 4xx 才显示），行首的 `[15:26:30.630]` 是**请求发起**时刻，不是返回时刻。`networkDetail` 里会明写「耗时/起/止」。判断"接口不存在还是网关超时"必须先看耗时：15s 左右 → 网关超时页，不是接口没了。
+- **失败请求（status 0）**：`networkLog` 的 `POST 失败 … ✗ net::ERR_CONNECTION_RESET` 是 CDP 的 `Network.loadingFailed`，说明请求已发出但没拿到 HTTP 响应；行尾会带耗时和请求体大小。`networkDetail` 的 `failed` 也有 errorText。不要因为状态显示“失败”就以为请求没发出。
 - **页面自己报“请求超时/操作失败” ≠ 网关超时**：低代码标准「发送请求」动作走运行库 `dn()`，默认 `Promise.race` **5 秒**超时（`n.timeout ?? 5000`）且超时不 abort `fetch`；Network 里请求仍可能继续到 200、后端稍后才成功。先看耗时和底层 fetch 是否完成，再查前端 timeout；MOM 工作流 `start_task` 的完整取证见 `references/mom-workflow.md` §9。
 - `unique`/`collapse` 折叠出来的 `×2` 可能是**隔了几分钟的两次点击**，行尾会带上首尾时刻 `（15:23:46 / 15:26:30）`，别当成重复请求。
 - **`unique:true` 的折叠行，`#id` 指向最后一次请求（1.34.0 修）**：以前保留第一条的 id，回执写「只留最后一次」，但拿去 `networkDetail` 取到的是最早那条报文（2026-12-11 实测 `#8052.150` 是 09:12 的，最新是 09:28 的 `#8052.357`）。现在折叠行的 id/rid 会更新到最新，`firstId` 留第一条；要逐条看仍用 `collapse:false`。
@@ -212,6 +215,16 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 4. **库列名是第三个名字**，别和前两个混着推理：BI `fetch biReadOnly:true` 查 `information_schema.columns` 看真实列名（可能又是 `ship_lot_no`）。表单键、接口键、库列名三套名字很常见，最后落库/显示对不上要分别核。
 
 **改哪边**：优先改接口（ESB 转换节点/低代码接口）把键名对齐前端——前端不用动，也不涉及 JS 缓存（子模块常不带 `?v=`，改前端要硬刷新）；只有接口被多方消费、或下游字段名不能动时，才改前端 `prop`。改 ESB/低代码流程要**部署**，改前端要**硬刷新**，两处都改过就别只改一半。
+
+### 4.3 status=0 / `ERR_CONNECTION_RESET`：三层证据（2026-12-24 实测）
+
+点保存/提交后提示“服务器没有响应”时，不要只凭 toast 或 `networkLog` 空白就下结论：
+
+1. **去掉 `frame` 再 `networkLog`**：看有没有 `POST 失败 … ✗ net::ERR_CONNECTION_RESET` 或 `ERR_CONNECTION_CLOSED` 及耗时。带 iframe 数字 frame 的过滤以前会漏 CDP 失败行（见 §4）；现在会保留并在回执写 `unknownFrameKept`。
+2. **页面挂 `ajaxError`**：`$(document).on('ajaxError.diag',(e,xhr,s)=>console.log({url:s.url,status:xhr.status,statusText:xhr.statusText,resp:(xhr.responseText||'').slice(0,200),dataLen:String(s.data||'').length}))`。`status=0` = 浏览器没拿到 HTTP 响应（可能是请求没到、连接被中途断开、body 没读完或响应回来前连接被关），和 4xx/5xx 是两回事。
+3. **看 `chrome logs`** 有没有 `net::ERR_CONNECTION_RESET`；服务端可达时再看服务端日志是否真的进入了处理（ESB/Node-RED 的日志判读见 skill `node-red-flow-edit` §10）。
+
+不要因为 status=0 就连点重试写操作；拿到哪一层断了的证据再处理。
 
 ## 5. 截图与导出
 
@@ -475,6 +488,12 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - `flow-health.js` 增加三类只读体检：`active_flow_offscreen`（当前流程有节点但全在可见画布外，保存后被误认为“空白”的首查项）、`env_ref_not_in_flow`（Function `env.get` 引用了当前流程未声明的变量，只显示变量名不显示值）、`sensitive_debug`（活动 debug 接在 GET Login/授权码/Token 等敏感上游，提示原始回包会泄 Token）；`offset_coordinates` 提示整图导入叠加数千像素的疑似离群坐标，`viewport` 返回活动流程的渲染/可见节点数、缩放与滚动，`envRefs/flowEnvNames/unresolvedEnvRefs/sensitiveDebug` 供进一步核对。
 - 只扩展只读 `eval` 片段，不改扩展权限、不新增动作。同步更新 `node-red-flow-edit`、`esb-interface-backup` 中涉及本机体检与导入后坐标/凭据的说明；新增 `u9c-modoc-order` 技能（U9C 生产订单联调）。
 
-### 12.8 维护约定
+### 12.8 本版新增（1.39.0）
+
+- `networkLog` 的 `frame` 过滤保留没有数字 frameId 的 CDP **失败行**（1.39.0）：传 `frame` 不再把 CDP 的失败请求过滤掉，回执写 `unknownFrameKept` 条数并说明过滤边界；`netlog.selectRows` 新增 `includeUnknownFrame` 选项。普通 CDP 成功行仍按 frame 严格过滤。
+- `flow-health` 改为 async 片段：`await fetch('/flow/flows')` 比较页面 `RED.nodes.version()` 与服务器 `rev` → 不一致报 P0 `stale_revision`；比较每个节点 `node.wires` 与 `createCompleteNodeSet()` → WARN `node_wires_stale`；`exportCheck` 增加导出字符/字节数。
+- `chrome` SKILL §4.3：status=0 / `ERR_CONNECTION_RESET` 的三层证据（去掉 frame 查 networkLog、`$(document).ajaxError`、chrome logs、服务端日志）；§3：门户 reload 后从 `esb/html/index.html` 勾行 → 点「设计」重开顶层 `/flow/#flow/<ws>`。
+
+### 12.9 维护约定
 
 做完低代码页面任务后，按 skill `mom-lowcode-page-preview` §13 自检：有新写法就更新该 skill，并同步 `snippets/mom-lowcode-page.js`（改包内文件 + 覆盖 `~/.dsh/chrome/snippets/` 副本 + `node --check` + 提交 dsh-chrome 仓库）。只沉淀可复用结论，不写凭据和一次性业务数据。

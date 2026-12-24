@@ -2,6 +2,21 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.39.0 改了什么（networkLog 的 frame 过滤漏 CDP 失败行；flow-health 查 rev 漂移 / node.wires）
+
+任务：在 ESB `orderPlan/sync` 改完 95 个节点后点保存，一直提示「部署失败: 服务器没有响应」。`ajaxError` 是 `status=0`，`networkLog frame:91 filter:flows` 只剩一条探针 GET，CDP 里明明有的 `POST /flow/flows` 失败行没出现；`flow-health` 也只查 wires/dirty，不知道页面 rev 已经过期、node.wires 与导出不一致。门户 reload 后设计器 iframe 还消失了。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| iframe 里 `networkLog` 按 `frame` 过滤看不到失败的 POST | CDP 的 frameId 是字符串，和 `frames` 的数字 frameId 不是一套编号，CDP 行没有数字 frameId，被 `frame:91` 一律滤掉；其实 `Network.loadingFailed` 已经记了 `failed` / `ms` | `netlog.selectRows` 新增 `includeUnknownFrame`；`networkLog` 传了 `frame` 时保留 CDP 的 `failed` 行并在 `unknownFrameKept` 报条数，回执说明「frame 过滤只作用于带数字 frameId 的探针行」。普通 CDP 成功行仍按 frame 严格过滤，要精确到帧仍看探针行 f 标记 |
+| 保存失败前看不出版本已过期 / wires 脏 | `flow-health` 只看 dirty 与导出 wires；`RED.nodes.version()` 可能是旧页面值（本次 4480… 而服务器 6a64…），删 S01 后 `node.wires` 还指向旧 id、PG 新节点 wires 为空 | 片段改 async：`await fetch('/flow/flows')` 比较 `rev`，不一致给 P0 `stale_revision`；比较每个节点 `node.wires` 与 `createCompleteNodeSet()`（WARN `node_wires_stale`）；`exportCheck` 返回 `exportPayloadChars/Bytes`，`versionCheck` 返回 client/server |
+| 失败请求被当成没发 / 重新找设计器找不到帧 | `networkLog` 的 `POST 失败 … ✗ net::ERR_CONNECTION_RESET` 没有 HTTP status，容易被读成没发；reload 门户后只剩首页，原 iframe 消失 | `chrome` skill 补 §4.3：status=0 的三层证据（去 frame 查 networkLog、`$(document).ajaxError`、chrome logs，再查服务端日志）；§3 补 `esb/html/index.html` 勾行 → 点「设计」打开顶层 `/flow/#flow/<ws>` 的重开步骤。仅文档 |
+
+自测：`node --check` 过 `extension/netlog.js`、`extension/executor.js`、`lib/extra.js`、`lib/index.js`、`snippets/flow-health.js`；`node --test tests/*.test.mjs` 全量通过（新增 includeUnknownFrame 与 CDP frame 过滤回归、stale_revision / node_wires_stale / 导出体积断言）。片段已同步 `~/.dsh/chrome/snippets/flow-health.js` 并在打开的 Node-RED 设计器实跑（versionCheck.ok=true、无 330 条误报）。需重载扩展的改动和未生效的宿主 lib 见下。
+
+升级注意：改 `extension/netlog.js`、`extension/executor.js`（**重载扩展 + 页面 F5**）与 `lib/extra.js`、`lib/index.js`（**宿主 lib，重启 DSH 生效**）；`snippets/flow-health.js` 同步当前本机后重新 `eval snippet:"flow-health"` 即可（现在返回 Promise，chrome eval 会自动等）。`SKILL.md`、`node-red-flow-edit`、`esb-interface-backup`、`xterminal-mcp`、`u9c-modoc-order`、`mom-database-ops` 文档为本次实测补课。未 push、未发版。
+
+
 ## 1.38.0 改了什么（flow-health：重开空白、未配置 env、敏感 debug 三体检）
 
 任务：在 ESB `orderPlan/sync` 设计器里整图重建并保存。19 个节点已保存成功，但重新打开接口一片空白；定位后发现节点坐标被导入叠加到 `x=4080～5320、y=4460～4960`，默认视图 `scale=1、scroll=[0,0]` 什么都看不到。随后运行又遇到 `U9C_CLIENT_SECRET 未配置`，用户新增的 debug 还把登录原样 Token 打到了调试窗口。原有 `flow-health` 只查 wires/入口，这些坑都检查不到。

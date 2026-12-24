@@ -6,16 +6,18 @@
  *
  * 返回对象：
  *   { ok, summary, tabs, httpIns, findings, functionsTop, versionHits,
- *     exportCheck:{ok,nodeCount,linkCount,missingWires,exportError,dirty},
- *     viewport, envRefs, unresolvedEnvRefs, sensitiveDebug }
+ *     exportCheck:{ok,nodeCount,linkCount,missingWires,nodeWiresStale,exportPayloadChars,exportPayloadBytes,exportError},
+ *     viewport, envRefs, unresolvedEnvRefs, sensitiveDebug, versionCheck:{client,server,ok,error?} }
  *
  * 检查：重复 http in、备份/弃用 tab 仍有入口、wires 目标缺失/跨 tab、
  *       createCompleteNodeSet 导出后 wires 是否与视觉连线一致、http in 无出口、
  *       http response 无入口、空函数/多输出无 return、版本相关函数行号、
- *       活动流程全部在视口外、env.get 未在流程 env 声明、debug 接在敏感上游。
+ *       活动流程全部在视口外、env.get 未在流程 env 声明、debug 接在敏感上游、
+ *       RED.nodes.version() 与 GET /flow/flows.rev 不一致（页面 rev 过期）、
+ *       node.wires 与 createCompleteNodeSet() 不一致、导出体积。
  * 不打印 headers 的值；只统计凭据类头数量。
  */
-(() => {
+(async () => {
   if (typeof RED === 'undefined' || !RED.nodes) {
     return { ok: false, error: '未找到 RED：请在 Node-RED/ESB 的 /flow/ 设计器 frame 里执行' };
   }
@@ -145,6 +147,33 @@
   if (missingWires.length) add('P0', 'visual_link_not_exported', '有视觉连线不在 createCompleteNodeSet 导出 wires 中：' + missingWires.length + ' 条');
   if (exportError) add('WARN', 'export_error', 'createCompleteNodeSet 失败：' + exportError);
 
+  // createCompleteNodeSet 是从 links 重建的，可能和节点自身的 wires 不一致：
+  // 本次删掉 S01 后 S00.wires 仍指向旧 id、新增 PG 节点后 node.wires 为空。
+  const nodeWiresStale = [];
+  for (const en of exp) {
+    const live = byId[en.id];
+    if (!live) continue;
+    // 本实例 reload 后 RED.nodes.node(id).wires 常态就是 undefined（导出 wires 由链接重建）。
+    // 只有肉眼可见已经设过 wires 值的节点才比较，避免把正常加载态全报一遍。
+    if (live.wires === undefined || live.wires === null) continue;
+    let same = true;
+    try { same = JSON.stringify(live.wires || []) === JSON.stringify(en.wires || []); } catch (e) { same = false; }
+    if (!same) nodeWiresStale.push({ id: en.id, node: en.name || en.id, tab: tabLabel(en.z) });
+  }
+  if (nodeWiresStale.length) {
+    add('WARN', 'node_wires_stale',
+      '有 ' + nodeWiresStale.length + ' 个节点的 node.wires 有值但与 createCompleteNodeSet 导出不一致：' +
+      nodeWiresStale.slice(0, 5).map(x => '「' + x.node + '」').join(', ') +
+      '。按 node-red-flow-edit §3.4 用导出 wires 回填 node.wires，重新 redraw(true,true) 后再继续');
+  }
+  let exportPayloadChars = null;
+  let exportPayloadBytes = null;
+  try {
+    const js = JSON.stringify(exported || []);
+    exportPayloadChars = js.length;
+    if (typeof TextEncoder !== 'undefined') exportPayloadBytes = new TextEncoder().encode(js).length;
+  } catch (e) {}
+
   // ---------- functions ----------
   const funcs = all.filter(n => n.type === 'function');
   const top = [];
@@ -262,6 +291,29 @@
       '。调试原始响应会显示 Token/密钥，排查后移除或改接脱敏摘要');
   }
 
+  // ---------- 页面 rev 是否过期（只读 GET /flow/flows） ----------
+  let versionCheck = null;
+  try {
+    if (typeof window !== 'undefined' && typeof fetch === 'function' && typeof RED.nodes.version === 'function') {
+      const client = RED.nodes.version();
+      const res = await fetch('/flow/flows?_=' + Date.now(), { credentials: 'same-origin', cache: 'no-store' });
+      if (!res.ok) throw new Error('GET /flow/flows HTTP ' + res.status);
+      const body = await res.json();
+      const server = body && body.rev != null ? String(body.rev) : null;
+      versionCheck = { client: client == null ? null : String(client), server, ok: !!(client && server && String(client) === server) };
+      if (client && server && String(client) !== server) {
+        add('P0', 'stale_revision',
+          '页面 RED.nodes.version() 与服务器 GET /flow/flows 的 rev 不一致（页面 ' + String(client).slice(0, 12) +
+          '… / 服务器 ' + server.slice(0, 12) + '…）：先从接口列表重新打开设计器拿新 rev，再保存；别拿旧页面硬点保存');
+      }
+    } else {
+      versionCheck = { skipped: true };
+    }
+  } catch (e) {
+    versionCheck = { skipped: false, error: String(e && e.message || e) };
+    add('WARN', 'version_check_failed', '未能读取 GET /flow/flows 校验页面 rev：' + versionCheck.error);
+  }
+
   const levels = {};
   for (const f of findings) levels[f.level] = (levels[f.level] || 0) + 1;
 
@@ -274,7 +326,8 @@
       httpRequest: all.filter(n => n.type === 'http request').length,
       httpResponse: all.filter(n => n.type === 'http response').length,
       findings: levels, secretHeaders: secretCount, envRefs: allEnvRefs.length,
-      unresolvedEnvRefs: unresolvedEnvRefs.length, sensitiveDebug: sensitiveDebug.length, dirty
+      unresolvedEnvRefs: unresolvedEnvRefs.length, sensitiveDebug: sensitiveDebug.length, dirty,
+      versionCheckOk: versionCheck ? versionCheck.ok === true : null
     },
     tabs: tabRows,
     httpIns,
@@ -288,11 +341,16 @@
     },
     envRefs, flowEnvNames, unresolvedEnvRefs,
     sensitiveDebug,
+    versionCheck,
     exportCheck: {
       ok: !exportError && missingWires.length === 0,
       nodeCount: Array.isArray(exported) ? exported.length : null,
       linkCount: links.length,
       missingWires: missingWires.slice(0, 20),
+      nodeWiresStale: nodeWiresStale.slice(0, 20),
+      nodeWiresStaleCount: nodeWiresStale.length,
+      exportPayloadChars,
+      exportPayloadBytes,
       exportError
     }
   };

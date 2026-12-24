@@ -1552,6 +1552,8 @@ export async function runCommand(cmd) {
         const sel = selectRows(merged.rows, {
           filter: p.filter, ignore: p.ignore, frame: p.frame,
           limit: p.limit, collapse: p.collapse !== false, unique: p.unique === true,
+          // CDP 行没有 webNavigation 数字 frameId；iframe 的 frame 过滤不能把 CDP 失败行（failed）一起滤掉。
+          includeUnknownFrame: p.frame != null,
         })
         const rows = sel.rows
         // 1.21.0：探针行带上跨帧唯一 id（f101:p34），回执里照它就能精确指回这一条。
@@ -1569,6 +1571,7 @@ export async function runCommand(cmd) {
         }).length
         data = {
           ok: true, rows, total: out.total + merged.probeAdded, matched: sel.matched,
+          unknownFrameKept: sel.unknownFrameKept || 0,
           returned: rows.length, truncated: sel.truncated, folded: sel.folded, ignored: sel.ignored,
           unique: sel.unique, uniqueDropped: sel.uniqueDropped,
           filter: sel.filter, frame: p.frame != null ? Number(p.frame) : null, ignore: p.ignore || null,

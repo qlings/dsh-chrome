@@ -564,6 +564,18 @@ console.log('11d) networkLog · 主帧 + iframe 的探针一起收')
   const all = await call('networkLog', { tabId: 7, frame: 0 })
   ok((all.data.rows || []).every((x) => Number(x.frameId || 0) === 0), 'frame=0 只看主帧')
 
+  // CDP 的 frameId 是字符串，行里没有数字 frameId；按 iframe 的 frame 过滤时
+  // 不能把 CDP 的 loadingFailed（status=0）也滤掉（1.39.0）。
+  emit('Network.requestWillBeSent', {
+    requestId: 'flow-post-fail', frameId: 'CDP_FRAME_150', type: 'XHR',
+    request: { url: 'https://example.com/flow/flows', method: 'POST', postData: '{"flows":[]}', headers: {} },
+  })
+  emit('Network.loadingFailed', { requestId: 'flow-post-fail', errorText: 'net::ERR_CONNECTION_RESET' })
+  const withFailed = await call('networkLog', { tabId: 7, frame: 150, filter: 'flow/flows' })
+  ok((withFailed.data.rows || []).some((x) => x.failed === 'net::ERR_CONNECTION_RESET' && x.status == null),
+    'frame 过滤仍包含 CDP 的失败请求', JSON.stringify(withFailed.data.rows))
+  ok(withFailed.data.unknownFrameKept >= 1, '报告没有数字 frameId 的保留条数', String(withFailed.data.unknownFrameKept))
+
   chrome.scripting.executeScript = origExec
   delete chrome.webNavigation
 }
