@@ -187,9 +187,12 @@ Step '打包插件 tgz（npm 布局：package/ 为根）'
 $stagePkg = Join-Path $env:TEMP ("dsh-build-" + [guid]::NewGuid().ToString('N'))
 $pkgDir = Join-Path $stagePkg 'package'
 New-Item -ItemType Directory -Force $pkgDir | Out-Null
-foreach ($item in @('lib', 'extension', 'references', 'SKILL.md', 'README.md', 'LICENSE', 'cordis.patch.yml', 'package.json')) {
+foreach ($item in @('lib', 'extension', 'references', 'snippets', 'SKILL.md', 'README.md', 'LICENSE', 'cordis.patch.yml', 'package.json')) {
   $src = Join-Path $root $item
   if (Test-Path $src) { Copy-Item $src $pkgDir -Recurse -Force }
+}
+if (-not (Test-Path (Join-Path $pkgDir 'snippets\flow-health.js'))) {
+  Fail '插件 tgz 漏了 snippets/flow-health.js：package.json files 声明了 snippets，但打包清单没有包含'
 }
 $tgzName = "dsh-chrome-$version.tgz"
 $tgzPath = Join-Path $OutDir $tgzName

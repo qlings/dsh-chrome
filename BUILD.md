@@ -34,7 +34,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -OutDir D:\tmp\dist
 
 1. **版本号三处一致**：`package.json` / `extension/manifest.json` / `lib/index.js` 的 `VERSION`。
 2. **体检**：两个 JSON 可解析、且**不带 UTF-8 BOM**（BOM 会让 DSH 读不了 bundle 清单，表现为 `chrome` 工具整个不注册）。
-3. **自测**：`node --test tests/*.test.mjs`，16 个文件必须全绿（没有 node 时降级为警告）。
+3. **自测**：`node --test tests/*.test.mjs`，全部测试文件必须全绿（没有 node 时降级为警告）。
 4. **打包**：生成上面两个文件。
 5. **校验和**：写 `dist/SHA256SUMS.txt`。
 
@@ -76,7 +76,7 @@ tar -czf .\dsh-chrome-1.22.0.tgz -C (Split-Path $stage) package
 node --test tests/*.test.mjs
 ```
 
-16 个文件，全部是**无浏览器的单元测试**：假 DOM、假桥、假 `chrome.*`。覆盖动作分发、错误码、桥的队列与鉴权、CDP 事件时序、netBlock 钩子、页面函数（read/outline/click/check/tables）、skill 注册、JSONL 脱敏。
+当前 22 个文件，全部是**无浏览器的单元测试**：假 DOM、假桥、假 `chrome.*`。覆盖动作分发、错误码、桥的队列与鉴权、CDP 事件时序、netBlock 钩子、页面函数（read/outline/click/check/tables）、skill 注册、JSONL 脱敏。
 
 | 文件 | 盯的东西 |
 |---|---|
@@ -94,6 +94,7 @@ node --test tests/*.test.mjs
 | `skill.test.mjs` | SKILL.md 解析、provider 注册、rank、提示语 |
 | `tabevents.test.mjs` | 标签创建/关闭留证 |
 | `v114.test.mjs` | 片段、超时抢救、authFrom、版本方向 |
+| `flow-health.test.mjs` | 活动流程离屏、离群坐标、未声明 env、敏感 debug、旧 wires 回归 |
 
 真机冒烟（不进 CI，需要真 Chrome）：`diag` → `frames` → `read` → `outline` → `rows` → `check` → `flow`。
 
@@ -125,9 +126,10 @@ node --test tests/*.test.mjs
 |---|---|---|---|
 | `extension/` | ✅ | ✅（顶层 `dsh-chrome-extension/`） | ✅ |
 | `lib/` | ✅ | — | ✅ |
-| `SKILL.md` / `references/` | ✅ | — | ✅ |
+| `SKILL.md` / `references/` / `snippets/` | ✅ | — | ✅ |
 | `cordis.patch.yml` / `package.json` / `README.md` / `LICENSE` | ✅ | — | ✅ |
 | `tests/` / `scripts/` / `docs/` / `.github/` | ✅ | — | — |
 | `dist/` / `node_modules/` / 日志 / 备份 | ❌（`.gitignore`） | — | — |
 
-扩展 zip 里只有 `extension/` 的 12 个文件，不含测试和文档——Chrome 只需要能跑的那几个。
+扩展 zip 里只有 `extension/` 的 14 个文件，不含测试和文档——Chrome 只需要能跑的那几个。
+插件 tgz 必须包含 `snippets/`：`lib/actions.js` 会从这里把内置片段（含 `flow-health.js`）复制到 `~/.dsh/chrome/snippets/`；漏掉后已安装用户首次调用会找不到内置片段。

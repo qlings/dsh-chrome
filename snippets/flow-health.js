@@ -6,11 +6,13 @@
  *
  * 返回对象：
  *   { ok, summary, tabs, httpIns, findings, functionsTop, versionHits,
- *     exportCheck:{ok,nodeCount,linkCount,missingWires,exportError,dirty} }
+ *     exportCheck:{ok,nodeCount,linkCount,missingWires,exportError,dirty},
+ *     viewport, envRefs, unresolvedEnvRefs, sensitiveDebug }
  *
  * 检查：重复 http in、备份/弃用 tab 仍有入口、wires 目标缺失/跨 tab、
  *       createCompleteNodeSet 导出后 wires 是否与视觉连线一致、http in 无出口、
- *       http response 无入口、空函数/多输出无 return、版本相关函数行号。
+ *       http response 无入口、空函数/多输出无 return、版本相关函数行号、
+ *       活动流程全部在视口外、env.get 未在流程 env 声明、debug 接在敏感上游。
  * 不打印 headers 的值；只统计凭据类头数量。
  */
 (() => {
@@ -59,11 +61,21 @@
     const hins = ns.filter(n => n.type === 'http in');
     const funcs = ns.filter(n => n.type === 'function');
     const backupLike = BACKUP.test(String(t.label || ''));
+    const xs = ns.map(n => n.x).filter(isinstanceNum);
+    const ys = ns.map(n => n.y).filter(isinstanceNum);
+    const coordBounds = xs.length && ys.length
+      ? { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) }
+      : null;
     tabRows.push({
       id: t.id, label: t.label || '', type: t.type || 'tab', disabled: !!t.disabled,
       nodes: ns.length, httpIn: hins.length, functions: funcs.length,
-      debugs: ns.filter(n => n.type === 'debug').length, backupLike
+      debugs: ns.filter(n => n.type === 'debug').length, backupLike, coordBounds
     });
+    if (coordBounds && coordBounds.minX > 2000 && coordBounds.minY > 2000) {
+      add('WARN', 'offset_coordinates',
+        'tab「' + (t.label || t.id) + '」坐标离群（x=' + coordBounds.minX + '～' + coordBounds.maxX +
+        '，y=' + coordBounds.minY + '～' + coordBounds.maxY + '）：可能是整图导入叠加的视口偏移，重开可能显示空白');
+    }
     if (backupLike && hins.length) {
       add('WARN', 'backup_http_in',
         'tab「' + (t.label || t.id) + '」像备份/弃用流程，但仍有 http in：' +
@@ -161,13 +173,97 @@
     }
   }
 
-  const levels = {};
-  for (const f of findings) levels[f.level] = (levels[f.level] || 0) + 1;
-
   let dirty = null;
   try { dirty = RED.nodes.dirty(); } catch (e) {}
   let active = null;
   try { active = RED.workspaces.active(); } catch (e) {}
+
+  // ---------- active flow viewport (read-only DOM measurement) ----------
+  const activeNodes = active == null ? [] : all.filter(n => n.z === active);
+  const activeTab = active == null ? null : tabs.find(t => t.id === active);
+  let scale = null;
+  let scroll = null;
+  let chartRect = null;
+  let renderedCount = 0;
+  let visibleCount = 0;
+  try { scale = RED.view.scale(); } catch (e) {}
+  try { scroll = RED.view.scroll(); } catch (e) {}
+  try {
+    if (typeof document !== 'undefined') {
+      const chartEl = document.querySelector('#red-ui-workspace-chart');
+      if (chartEl && chartEl.getBoundingClientRect) {
+        const cr = chartEl.getBoundingClientRect();
+        if (cr.width > 0 && cr.height > 0) {
+          chartRect = { left: cr.left, top: cr.top, right: cr.right, bottom: cr.bottom };
+        }
+      }
+      if (chartRect) {
+        for (const n of activeNodes) {
+          const el = document.getElementById(n.id);
+          if (!el || !el.getBoundingClientRect) continue;
+          renderedCount++;
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0 && r.right > chartRect.left && r.left < chartRect.right &&
+              r.bottom > chartRect.top && r.top < chartRect.bottom) visibleCount++;
+        }
+      }
+    }
+  } catch (e) {}
+  if (activeNodes.length && renderedCount > 0 && visibleCount === 0 && chartRect) {
+    add('P0', 'active_flow_offscreen',
+      '当前流程有 ' + activeNodes.length + ' 个节点，但没有任何节点落在可见画布内；若重开空白先查坐标而不是重导。' +
+      ' scroll=' + JSON.stringify(scroll) + ' scale=' + scale);
+  }
+
+  // ---------- active flow env.get references (names only, never values) ----------
+  const ENV_REF_RE = /env\.get\(\s*["']([^"']+)["']/g;
+  const envRefs = [];
+  for (const n of activeNodes) {
+    if (n.type !== 'function') continue;
+    const vars = [...new Set([...String(n.func || '').matchAll(ENV_REF_RE)].map(m => m[1]))];
+    if (vars.length) envRefs.push({ node: n.name || n.id, vars });
+  }
+  const allEnvRefs = [...new Set(envRefs.flatMap(x => x.vars))].sort();
+  let flowEnvNames = [];
+  try {
+    const env = activeTab && Array.isArray(activeTab.env) ? activeTab.env : [];
+    flowEnvNames = env.map(x => x && x.name).filter(Boolean);
+  } catch (e) {}
+  const unresolvedEnvRefs = allEnvRefs.filter(x => !flowEnvNames.includes(x));
+  if (unresolvedEnvRefs.length) {
+    add('WARN', 'env_ref_not_in_flow',
+      '当前流程函数 env.get 引用了未在流程 env 中声明的变量：' + unresolvedEnvRefs.join(', ') +
+      '。若 Node-RED 进程环境也未注入，运行时会取不到值（导入节点不会带环境变量）');
+  }
+
+  // ---------- sensitive debug taps (raw auth/token upstream -> debug) ----------
+  const SENSITIVE_NAME_RE = /OAuth2|\bLogin\b|GetAuthorizeCode|access[_-]?token|refresh[_-]?token|\btoken\b|secret|password/i;
+  const sensitiveDebug = [];
+  const seenSensitiveDebug = new Set();
+  for (const l of links) {
+    if (!l || !l.source || !l.target) continue;
+    const t = byId[l.target.id];
+    const s = byId[l.source.id];
+    if (!t || !s || t.type !== 'debug' || t.z !== active) continue;
+    let risky = false;
+    if (s.type === 'http request') {
+      risky = SENSITIVE_NAME_RE.test(String(s.name || '') + ' ' + String(s.url || ''));
+    } else if (s.type === 'function') {
+      risky = SENSITIVE_NAME_RE.test(String(s.func || ''));
+    }
+    if (risky && !seenSensitiveDebug.has(t.id)) {
+      seenSensitiveDebug.add(t.id);
+      sensitiveDebug.push({ node: t.name || t.id, from: s.name || s.id });
+    }
+  }
+  if (sensitiveDebug.length) {
+    add('WARN', 'sensitive_debug',
+      '活动 debug 接在认证/Token 等敏感上游：' + sensitiveDebug.map(x => '「' + x.node + '」←「' + x.from + '」').join(', ') +
+      '。调试原始响应会显示 Token/密钥，排查后移除或改接脱敏摘要');
+  }
+
+  const levels = {};
+  for (const f of findings) levels[f.level] = (levels[f.level] || 0) + 1;
 
   return {
     ok: true,
@@ -177,13 +273,21 @@
       httpIn: all.filter(n => n.type === 'http in').length,
       httpRequest: all.filter(n => n.type === 'http request').length,
       httpResponse: all.filter(n => n.type === 'http response').length,
-      findings: levels, secretHeaders: secretCount, dirty
+      findings: levels, secretHeaders: secretCount, envRefs: allEnvRefs.length,
+      unresolvedEnvRefs: unresolvedEnvRefs.length, sensitiveDebug: sensitiveDebug.length, dirty
     },
     tabs: tabRows,
     httpIns,
     findings,
     functionsTop: top.slice(0, 12),
     versionHits,
+    viewport: {
+      activeWorkspace: active, nodeCount: activeNodes.length, renderedCount, visibleCount,
+      allOffscreen: activeNodes.length > 0 && renderedCount > 0 && visibleCount === 0,
+      scale, scroll, chartRect
+    },
+    envRefs, flowEnvNames, unresolvedEnvRefs,
+    sensitiveDebug,
     exportCheck: {
       ok: !exportError && missingWires.length === 0,
       nodeCount: Array.isArray(exported) ? exported.length : null,

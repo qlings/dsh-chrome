@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.37.0）
+# chrome —— 接管本机 Chrome（v1.38.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -64,7 +64,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   - `mom-menu-stats.js` —— 按菜单编码批量取数：`__menuData(code,title,link)`，以及分批续跑的 `localStorage.__all` + cursor 模式。
   - `mom-page-probe.js` —— 业务页体检：URL 参数 / `window.PAGECODE` / 实际调过的 `/api/v1/…` / 根组件 / **page.js 读不读 URL 参数**（`GetQueryString` 命中）。查「能不能靠地址带筛选」先跑它，省三次 fetch（1.25.0）。
   - `mom-lowcode-page.js` —— MOM v5 低代码页面助手（1.33.0）：`__lc.savePage({code,name,module,rule})` 只保存草稿并返回**设计器预览地址**（不发布）；`__lc.table/tabs/dialog/hourCol/col/row/input/buttons` 生成表格/页签/弹层/红色超时列；`__lc.q(sql)` 只读取数；`__lc.fc()` 列出页面/弹窗的 form-create 字段与 formData；1.33.0 新增 `__lc.field()`（字段定义）、`__lc.createModel()`（add→addList→createmodel 建模型/生成表）、`__lc.masterDetail()`（主表行点击→子表字段映射）、`__lc.importButton()`（表格导入按钮）。配合 skill `mom-lowcode-page-preview` 用。
-  - `flow-health.js` —— Node-RED/ESB 流程体检（只读）：在 `/flow/` 设计器 frame 里 `eval snippet:"flow-health"`，列 tab、http in/重复入口、wires 导出缺失、function/版本关键词命中。配合 skill `esb-interface-backup` §2.4。
+  - `flow-health.js` —— Node-RED/ESB 流程体检（只读）：在 `/flow/` 设计器 frame 里 `eval snippet:"flow-health"`，列 tab、http in/重复入口、wires 导出缺失、function/版本关键词命中；1.38.0 还检查**活动流程是否全部在视口外、`env.get` 是否未在流程 env 声明、活动 debug 是否接在登录/Token 等敏感上游、离群坐标**。配合 skill `esb-interface-backup` §2.4。
 - `mom-db.js` —— MOM BI 查询助手（1.30.0，1.34.0 加 schema，1.37.0 加元数据 helper）：报表优先 `__db.read`，兼容 `__db.query/count/distinct/one`，外加定表用的 `__db.tables('like 模式')` / `__db.tablesFull('like 模式')`（带 schema）/ `__db.schemas()` / `__db.comments('表名','schema?')`（字段中文注释）/ `__db.columns('表名','schema?')`（空表也能列字段）。**元数据定约束优先用 1.37.0 的 `__db.columnsFull('表名','schema?')`（类型/可空/默认/注释）、`__db.indexes(...)`、`__db.constraints(...)`、`__db.rowCounts(...)`**：走小范围 `pg_catalog` 等值查询，偶发 BI 重置自动重试一次并给诊断，避免 `information_schema`/宽 `pg_class` 查询直接失败；带 42P01/42703 的排查提示。配合 skill `mom-database-ops` 用。
   - `dms-api.js` / `nr-list.js` / `nr-export.js` —— MOM 指标管理、Node-RED 导流程。
 - 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
@@ -470,6 +470,11 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - 新增只读片段 `flow-health`：在 `/flow/` 设计器 frame 里 `eval snippet:"flow-health"`，检查 tab、http in/重复入口、导出 wires、函数与版本关键词。
 - 新增离线脚本 `esb-interface-backup/scripts/flow_health.py`（同一套流程体检，读 `GET /flow/flows` JSON；见 `esb-interface-backup` §2.4）。
 
-### 12.7 维护约定
+### 12.7 本版新增（1.38.0）
+
+- `flow-health.js` 增加三类只读体检：`active_flow_offscreen`（当前流程有节点但全在可见画布外，保存后被误认为“空白”的首查项）、`env_ref_not_in_flow`（Function `env.get` 引用了当前流程未声明的变量，只显示变量名不显示值）、`sensitive_debug`（活动 debug 接在 GET Login/授权码/Token 等敏感上游，提示原始回包会泄 Token）；`offset_coordinates` 提示整图导入叠加数千像素的疑似离群坐标，`viewport` 返回活动流程的渲染/可见节点数、缩放与滚动，`envRefs/flowEnvNames/unresolvedEnvRefs/sensitiveDebug` 供进一步核对。
+- 只扩展只读 `eval` 片段，不改扩展权限、不新增动作。同步更新 `node-red-flow-edit`、`esb-interface-backup` 中涉及本机体检与导入后坐标/凭据的说明；新增 `u9c-modoc-order` 技能（U9C 生产订单联调）。
+
+### 12.8 维护约定
 
 做完低代码页面任务后，按 skill `mom-lowcode-page-preview` §13 自检：有新写法就更新该 skill，并同步 `snippets/mom-lowcode-page.js`（改包内文件 + 覆盖 `~/.dsh/chrome/snippets/` 副本 + `node --check` + 提交 dsh-chrome 仓库）。只沉淀可复用结论，不写凭据和一次性业务数据。

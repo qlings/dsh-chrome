@@ -2,6 +2,22 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.38.0 改了什么（flow-health：重开空白、未配置 env、敏感 debug 三体检）
+
+任务：在 ESB `orderPlan/sync` 设计器里整图重建并保存。19 个节点已保存成功，但重新打开接口一片空白；定位后发现节点坐标被导入叠加到 `x=4080～5320、y=4460～4960`，默认视图 `scale=1、scroll=[0,0]` 什么都看不到。随后运行又遇到 `U9C_CLIENT_SECRET 未配置`，用户新增的 debug 还把登录原样 Token 打到了调试窗口。原有 `flow-health` 只查 wires/入口，这些坑都检查不到。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| 保存后重开空白，疑似节点丢失 | 只能手点节点查 `x/y`、对比 `scroll()/scale()`、和别的接口坐标 | 新增 `P0 active_flow_offscreen`：按 `#red-ui-workspace-chart` 实际视口逐个 `getBoundingClientRect()`，活动流程有节点但 0 个可见就报告；返回 `viewport`（nodeCount/renderedCount/visibleCount/scale/scroll/chartRect）。离群坐标另报 `WARN offset_coordinates`（x/y 都 >2000 的疑似导入偏移） |
+| 导入代码后 `env.get` 取不到密钥 | 只看代码有 `env.get`，运行时到保存后才报 `CONFIG_ERROR` | 扫描当前流程 Function 的 `env.get("...")`，与流程 `env` 的 name 对照，未声明列 `WARN env_ref_not_in_flow`；返回 `envRefs/flowEnvNames/unresolvedEnvRefs`（只有名字，绝不输出 env 值）。进程环境可在服务端满足，故是 WARN 不是绝对失败 |
+| 用户给认证链加 debug 后回包含 JWT | 原检查只统计 HTTP header 里的敏感头；整帧 `read` 把 Token 打了出来 | 对活动流程按连线查 debug 上游；HTTP Request 名称/URL 命中 `Login/OAuth2/Token` 或 Function 含 token/secret/password 时列 `WARN sensitive_debug`，返回 `sensitiveDebug:[{node,from}]`。只提示，不删除用户的 debug |
+
+自测：新增 `tests/flow-health.test.mjs`，覆盖离屏 P0、离群坐标、未声明 env、敏感 debug、正常可见流程无误报、原视觉连线不在导出 wires 的 P0 回归；`node --test tests/*.test.mjs` 全绿（22 个测试文件，37 项顶层测试）。已把 `snippets/flow-health.js` 同步到 `~/.dsh/chrome/snippets/flow-health.js`，在已打开的 Node-RED 设计器实跑返回 `ok:true`。
+
+顺带修复打包：`scripts/build.ps1` 之前漏复制 `snippets/`，而 `package.json.files` 与 `lib/actions.js` 都依赖发布包里的 `snippets/` 提供内置片段。现在 tgz 包含 `snippets/` 并断言 `flow-health.js` 在内；否则 npm 安装包首次调用内置片段会找不到文件，本次新 `flow-health` 也不会随包生效。
+
+升级注意：只改 `snippets/flow-health.js` 和对应文档/测试，不改扩展 `extension/` 也不改宿主 `lib/`；已同步当前本机片段，无需重载扩展或重启宿主。其他机器把新片段复制到 `~/.dsh/chrome/snippets/flow-health.js` 即可。
+
 ## 1.37.0 改了什么（MOM 元数据查询助手：可空、默认、索引与约束）
 
 任务：批量做 MOM 内部接口文档时，需要核对 DTO 之外的 DB 真约束。`information_schema.columns`、部分 `pg_class` 宽查询和 `__db.tablesFull()` 被 BI 网关重置，只能每次手写 `pg_attribute`/`pg_attrdef`/`pg_index`/`pg_constraint`；旧 `columns()` 只有列名和类型。
