@@ -2,6 +2,19 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.40.0 改了什么（flow-health 保存前发现页面缺失服务端节点；探针长度取证）
+
+任务：ESB「订单计划_定时推送」点保存一直报「服务器没有响应」。排查发现页面 `RED.nodes.createCompleteNodeSet()` 只有 696 条、服务端 700 条；当前 tab 在页面里 0 个节点、服务端有 4 个，`dirty=true` 且页面 `rev` 与服务端完全相同。保存是全量快照，若链路恢复后直接点保存，会静默删掉服务端那 4 个节点。同时网络探针回执只显示“请求体 1200 字”预览，实际请求体是 372,744 字符（约 395KB UTF-8），差点被误判成小报文。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| 保存前只查 rev/dirty/wires，看不出页面会删服务端节点 | `flow-health` 只比较 `rev` 与连线；本次 `rev` 相等、页面当前流程为空、服务端却有 4 个节点，所有旧告警都不会提示数据会被删 | `flow-health` 用同源 GET `/flow/flows` 的 `flows` 与页面导出按 `id` 做全量比较，返回 `pageVsServer`（`missingOnPage/extraOnPage/changed` 计数、明细最多 50 条、按 workspace 分组、当前活动流程 `serverNodes/pageNodes/missingOnPage`）；页面缺服务端节点时报 P0 `dangerous_deletions`。比较值做键排序规范化，忽略对象属性顺序，避免假阳性 |
+| 把探针预览长度当成实际请求大小 | `networkDetail` 只存请求体前 1200 字，回执/预览看起来像“整个请求就这么大”；实际保存提交的是全量 flows | `chrome` SKILL §4 明确：预览的 1200 字不是实际大小，排保存/上传故障读 `postDataLength` 或 `networkDetail` 的原始总长；并补充 372,744 字符/约 395KB 的实卡 |
+
+自测：`node --check snippets/flow-health.js lib/bridge.js lib/index.js extension/page.js`；`node --test tests/flow-health.test.mjs` 6/6（新增两个测试：同 rev 缺 4 节点触发 P0 `dangerous_deletions`；extra/changed 分类与键顺序无关）；显式列出全部 `tests/*.test.mjs` 跑全量，40 项通过。
+
+升级注意：本版只改 `snippets/flow-health.js`、测试和 `SKILL.md` 版本号；需要把新片段同步到 `~/.dsh/chrome/snippets/flow-health.js`（保留用户定制），重新调用片段即生效，无需重启 DSH。1.39.1 的宿主 `lib/bridge.js` 整包 UTF-8 修复已在上一提交，仍需**重启 DSH** 才在当前进程生效。本地版本已升到 1.40.0，未 push、未发版。
+
 ## 1.39.1 改了什么（大结果跨 TCP 分片时中文被写坏）
 
 任务：在 ESB「项目新增」部署时，把 `RED.nodes.createCompleteNodeSet()` 的大对象经 `eval + saveTo` 导出用于逐节点比对和上传。编辑器里节点名原本是“组织前端参数”，落盘 JSON 里却成了“��织前端参数”。用 ASCII `\uXXXX` 转义后再落盘则完全正常，说明页面数据本身没坏，损坏发生在扩展回传后的宿主桥读取阶段。

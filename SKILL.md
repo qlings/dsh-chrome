@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.39.1）
+# chrome —— 接管本机 Chrome（v1.40.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -64,7 +64,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
   - `mom-menu-stats.js` —— 按菜单编码批量取数：`__menuData(code,title,link)`，以及分批续跑的 `localStorage.__all` + cursor 模式。
   - `mom-page-probe.js` —— 业务页体检：URL 参数 / `window.PAGECODE` / 实际调过的 `/api/v1/…` / 根组件 / **page.js 读不读 URL 参数**（`GetQueryString` 命中）。查「能不能靠地址带筛选」先跑它，省三次 fetch（1.25.0）。
   - `mom-lowcode-page.js` —— MOM v5 低代码页面助手（1.33.0）：`__lc.savePage({code,name,module,rule})` 只保存草稿并返回**设计器预览地址**（不发布）；`__lc.table/tabs/dialog/hourCol/col/row/input/buttons` 生成表格/页签/弹层/红色超时列；`__lc.q(sql)` 只读取数；`__lc.fc()` 列出页面/弹窗的 form-create 字段与 formData；1.33.0 新增 `__lc.field()`（字段定义）、`__lc.createModel()`（add→addList→createmodel 建模型/生成表）、`__lc.masterDetail()`（主表行点击→子表字段映射）、`__lc.importButton()`（表格导入按钮）。配合 skill `mom-lowcode-page-preview` 用。
-  - `flow-health.js` —— Node-RED/ESB 流程体检（只读）：在 `/flow/` 设计器 frame 里 `eval snippet:"flow-health"`，列 tab、http in/重复入口、wires 导出缺失、function/版本关键词命中；1.38.0 检查**活动流程是否全部在视口外、`env.get` 是否未在流程 env 声明、活动 debug 是否接在登录/Token 等敏感上游、离群坐标**；1.39.0 增加 **页面 rev 与 `GET /flow/flows` 不一致（`stale_revision` P0）、`node.wires` 与导出 wires 不一致（`node_wires_stale`）、导出体积**；现在会 await 一次同源 GET 取 rev，要 `await eval` 或直接 `snippet:"flow-health"`。配合 skill `esb-interface-backup` §2.4。
+  - `flow-health.js` —— Node-RED/ESB 流程体检（只读）：在 `/flow/` 设计器 frame 里 `eval snippet:"flow-health"`，列 tab、http in/重复入口、wires 导出缺失、function/版本关键词命中；1.38.0 检查**活动流程是否全部在视口外、`env.get` 是否未在流程 env 声明、活动 debug 是否接在登录/Token 等敏感上游、离群坐标**；1.39.0 增加 **页面 rev 与 `GET /flow/flows` 不一致（`stale_revision` P0）、`node.wires` 与导出 wires 不一致（`node_wires_stale`）、导出体积**；1.40.0 增加 `pageVsServer` 全量对比（`missingOnPage/extraOnPage/changed`、当前活动流程计数），页面比服务端少节点时报 P0 `dangerous_deletions`——保存是全量快照，点保存前先看这一项。现在会 await 一次同源 GET 取 rev+flows，要 `await eval` 或直接 `snippet:"flow-health"`。配合 skill `esb-interface-backup` §2.4。
 - `mom-db.js` —— MOM BI 查询助手（1.30.0，1.34.0 加 schema，1.37.0 加元数据 helper）：报表优先 `__db.read`，兼容 `__db.query/count/distinct/one`，外加定表用的 `__db.tables('like 模式')` / `__db.tablesFull('like 模式')`（带 schema）/ `__db.schemas()` / `__db.comments('表名','schema?')`（字段中文注释）/ `__db.columns('表名','schema?')`（空表也能列字段）。**元数据定约束优先用 1.37.0 的 `__db.columnsFull('表名','schema?')`（类型/可空/默认/注释）、`__db.indexes(...)`、`__db.constraints(...)`、`__db.rowCounts(...)`**：走小范围 `pg_catalog` 等值查询，偶发 BI 重置自动重试一次并给诊断，避免 `information_schema`/宽 `pg_class` 查询直接失败；带 42P01/42703 的排查提示。配合 skill `mom-database-ops` 用。
   - `dms-api.js` / `nr-list.js` / `nr-export.js` —— MOM 指标管理、Node-RED 导流程。
 - 片段名只允许字母数字和 `-`/`_`；名字不存在会报错并给出候选。
@@ -170,7 +170,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - **`unique:true` 的折叠行，`#id` 指向最后一次请求（1.34.0 修）**：以前保留第一条的 id，回执写「只留最后一次」，但拿去 `networkDetail` 取到的是最早那条报文（2026-12-11 实测 `#8052.150` 是 09:12 的，最新是 09:28 的 `#8052.357`）。现在折叠行的 id/rid 会更新到最新，`firstId` 留第一条；要逐条看仍用 `collapse:false`。
 - **探针行的响应体**：正常 200 默认不记（隐私/内存口径）；**4xx/5xx 会自动记前 2000 字**（1.21.0 起），所以网络报错的错误正文通常直接就有。要连 200 的响应体也记：先 `window.__dshProbeRespLimit = 2000` 再复现一次，或用 `fetch` 直接打这个接口。
 - `networkDetail` 支持 `saveTo`（响应体全文落盘，JSON 自动缩进）；`replay` 也支持 `saveTo`。
-- 探针默认只记**前 1200 字**请求体（`postDataTruncated`，原长看 `postDataLength`）；**上限可调**：复现前在页面里设 `window.__dshProbeBodyLimit = 20000`（0=不记，最大 20000），再操作一次就能抓到完整报文。响应体默认不记；replay 遇到截断会直接拒绝（`REPLAY_INCOMPLETE`）——要完整就调大上限后重新复现，或显式传 `body`。
+- 探针默认只记**前 1200 字**请求体（`postDataTruncated`，原长看 `postDataLength`）；**上限可调**：复现前在页面里设 `window.__dshProbeBodyLimit = 20000`（0=不记，最大 20000），再操作一次就能抓到完整报文。**回执里的“请求体 1200 字”只是预览上限，不是实际大小**：判断保存/上传为何失败时先读 `postDataLength` 或 `networkDetail` 的原始总长，别把预览当报文；2026-12-25 实卡页面显示“请求体 1200 字”，原始是 372,744 字符（约 395KB UTF-8），据此才确定是全量 flows 而非小报文。响应体默认不记；replay 遇到截断会直接拒绝（`REPLAY_INCOMPLETE`）——要完整就调大上限后重新复现，或显式传 `body`。
 - **`replay` 也接受 `authFrom`**：探针行的 `Authorization` 已被脱敏，直接重放必 401；补 `authFrom:{"key":"m5_token","typeKey":"m5_tokenType"}` 再放。失败响应（≥400 或 HTML 错误页）不会覆盖你指定的 `.json`，会另存为 `xxx.err.html`。
 - **`replay` 默认不接受截断原文**（1.22.0）：CDP 只存请求体前 2000 字、URL 前 500 字，命中截断直接报 `REPLAY_INCOMPLETE`，不会把半截报文发出去；要真重放就显式传完整 `body` / `url`，只想看会发什么用 `dryRun:true`。
 - **查不到弹窗/抽屉里的接口**：弹窗可能在 page.js 注入之前就打开并取过数了，那一刻的请求根本不会被记录（1.26.0 起空结果会提示）。关掉弹窗重开、或 F5 后重新操作一次再抓；也可以直接用 `fetch` 打这个接口。
@@ -495,6 +495,12 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - `flow-health` 改为 async 片段：`await fetch('/flow/flows')` 比较页面 `RED.nodes.version()` 与服务器 `rev` → 不一致报 P0 `stale_revision`；比较每个节点 `node.wires` 与 `createCompleteNodeSet()` → WARN `node_wires_stale`；`exportCheck` 增加导出字符/字节数。
 - `chrome` SKILL §4.3：status=0 / `ERR_CONNECTION_RESET` 的三层证据（去掉 frame 查 networkLog、`$(document).ajaxError`、chrome logs、服务端日志）；§3：门户 reload 后从 `esb/html/index.html` 勾行 → 点「设计」重开顶层 `/flow/#flow/<ws>`。
 
-### 12.9 维护约定
+### 12.9 本版新增（1.40.0）
+
+- `flow-health`：同源 GET `/flow/flows` 的响应现在也用于比较页面 `RED.nodes.createCompleteNodeSet()` 与服务端全量 flows。返回 `pageVsServer:{checked,serverTotal,pageTotal,missingOnPageCount,extraOnPageCount,changedCount,missingOnPage,extraOnPage,changed,groups,activeWorkspace}`（明细最多 50 条，带截断标记）；按规范化值比较，忽略对象键顺序。页面比服务端少节点（`missingOnPage` 非空）时报 P0 `dangerous_deletions`——保存是全量快照，rev 相同且 `dirty=true` 时也可能把服务端节点删掉；2026-12-25 实卡页面 696 条/服务端 700 条、当前接口页面 0 节点/服务端 4 节点、rev 却完全一致。旧版或 GET 未返回 `flows` 数组时 `checked:false`，不误报。
+- `chrome` SKILL §4：探针“请求体 1200 字”只是预览上限，排保存/上传故障时看 `postDataLength`/`networkDetail` 的原始总长，不要把预览当实际报文大小。
+- 本次只改 `snippets/flow-health.js`、测试与本 skill；1.39.1 的宿主桥整包 UTF-8 解码修复已在上一提交，仍需重启 DSH 才在当前进程生效。片段修改要同步 `~/.dsh/chrome/snippets/flow-health.js`（保留用户定制）后重新调用。
+
+### 12.10 维护约定
 
 做完低代码页面任务后，按 skill `mom-lowcode-page-preview` §13 自检：有新写法就更新该 skill，并同步 `snippets/mom-lowcode-page.js`（改包内文件 + 覆盖 `~/.dsh/chrome/snippets/` 副本 + `node --check` + 提交 dsh-chrome 仓库）。只沉淀可复用结论，不写凭据和一次性业务数据。

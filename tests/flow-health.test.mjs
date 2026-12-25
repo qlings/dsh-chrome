@@ -150,3 +150,111 @@ test('flow-health: stale page rev is P0 and node.wires drift is a warning', asyn
     else globalThis.window = origWindow
   }
 })
+
+test('flow-health: equal rev but missing server nodes is P0 dangerous_deletions', async () => {
+  const tabA = { id: '5aab6cdf1b2e6294', label: '订单计划_定时推送', type: 'tab', disabled: false, env: [] }
+  const tabB = { id: 'tabB', label: '其他接口', type: 'tab', disabled: false, env: [] }
+  const other = { id: 'other1', type: 'function', z: tabB.id, name: '其他节点', x: 100, y: 100, outputs: 1, wires: [[]], func: 'return msg;' }
+  // 页面导出有 tab 和 1 个其他接口节点；当前活动流程在页面里是空的。
+  const pageExport = [tabA, tabB, other]
+  const serverMissing = [
+    { id: 'm1', type: 'http in', z: tabA.id, name: '接收', method: 'post', url: 'orderPlan/planAdjust', wires: [['m2']], x: 290, y: 340 },
+    { id: 'm2', type: 'function', z: tabA.id, name: 'function 24', func: 'return msg;', outputs: 1, wires: [['m4']], x: 490, y: 340 },
+    { id: 'm3', type: 'debug', z: tabA.id, name: 'debug 88', active: true, wires: [], x: 380, y: 260 },
+    { id: 'm4', type: 'http response', z: tabA.id, name: '', wires: [], x: 750, y: 340 },
+  ]
+  const serverFlows = [tabA, tabB, other, ...serverMissing]
+  const live = [other]
+  const RED = {
+    nodes: {
+      eachWorkspace(fn) { [tabA, tabB].forEach(fn) },
+      eachNode(fn) { live.forEach(fn) },
+      filterNodes() { return live },
+      createCompleteNodeSet() { return pageExport.map(n => JSON.parse(JSON.stringify(n))) },
+      filterLinks() { return [] },
+      dirty() { return true },
+      version() { return 'same-rev' },
+    },
+    workspaces: { active() { return tabA.id } },
+    view: { scale() { return 1 }, scroll() { return [0, 0] } },
+  }
+  const document = { querySelector() { return null }, getElementById() { return null } }
+  const origFetch = globalThis.fetch
+  const origWindow = globalThis.window
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /^\/flow\/flows\?_=/)
+    return { ok: true, status: 200, json: async () => ({ rev: 'same-rev', flows: serverFlows }) }
+  }
+  globalThis.window = {}
+  try {
+    const r = await run(RED, document)
+    assert.equal(r.versionCheck.ok, true)
+    assert.ok(!r.findings.some(x => x.code === 'stale_revision'))
+    assert.equal(r.pageVsServer.checked, true)
+    assert.equal(r.pageVsServer.serverTotal, 7)
+    assert.equal(r.pageVsServer.pageTotal, 3)
+    assert.equal(r.pageVsServer.missingOnPageCount, 4)
+    assert.equal(r.pageVsServer.extraOnPageCount, 0)
+    assert.equal(r.pageVsServer.changedCount, 0)
+    assert.equal(r.pageVsServer.activeWorkspace.id, tabA.id)
+    assert.equal(r.pageVsServer.activeWorkspace.serverNodes, 4)
+    assert.equal(r.pageVsServer.activeWorkspace.pageNodes, 0)
+    assert.equal(r.pageVsServer.activeWorkspace.missingOnPage, 4)
+    assert.deepEqual(r.pageVsServer.missingOnPage.map(x => x.id).sort(), ['m1', 'm2', 'm3', 'm4'])
+    const f = r.findings.find(x => x.code === 'dangerous_deletions')
+    assert.ok(f, r.findings.map(x => x.code).join(','))
+    assert.equal(f.level, 'P0')
+    assert.match(f.msg, /少 4 条记录/)
+    assert.match(f.msg, /接收/)
+    assert.match(f.msg, /不要保存/)
+  } finally {
+    globalThis.fetch = origFetch
+    if (origWindow === undefined) delete globalThis.window
+    else globalThis.window = origWindow
+  }
+})
+
+test('flow-health: pageVsServer classifies changed/extra nodes by value and ignores key order', async () => {
+  const tab = { id: 'tabE', label: '普通流程', type: 'tab', disabled: false, env: [] }
+  const changed = { id: 'n1', type: 'function', z: tab.id, name: '被改节点', func: 'return msg;', outputs: 1, wires: [[]], x: 200, y: 100 }
+  const serverChanged = { ...changed, x: 100 }
+  // 同样的值、不同的属性插入顺序，不能误报为“字段变化”。
+  const stable = { id: 'n2', type: 'function', z: tab.id, name: '稳定节点', func: 'return msg;', outputs: 1, wires: [[]], x: 300, y: 100 }
+  const serverStable = { x: 300, y: 100, wires: [[]], outputs: 1, func: 'return msg;', name: '稳定节点', z: tab.id, type: 'function', id: 'n2' }
+  const extra = { id: 'n3', type: 'debug', z: tab.id, name: '新增 debug', wires: [], x: 500, y: 100 }
+  const pageExport = [tab, changed, stable, extra]
+  const serverFlows = [tab, serverChanged, serverStable]
+  const live = [changed, stable, extra]
+  const RED = {
+    nodes: {
+      eachWorkspace(fn) { fn(tab) },
+      eachNode(fn) { live.forEach(fn) },
+      filterNodes() { return live },
+      createCompleteNodeSet() { return pageExport.map(n => JSON.parse(JSON.stringify(n))) },
+      filterLinks() { return [] },
+      dirty() { return true },
+      version() { return 'rev-e' },
+    },
+    workspaces: { active() { return tab.id } },
+    view: { scale() { return 1 }, scroll() { return [0, 0] } },
+  }
+  const document = { querySelector() { return null }, getElementById() { return null } }
+  const origFetch = globalThis.fetch
+  const origWindow = globalThis.window
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ rev: 'rev-e', flows: serverFlows }) })
+  globalThis.window = {}
+  try {
+    const r = await run(RED, document)
+    assert.equal(r.pageVsServer.checked, true)
+    assert.equal(r.pageVsServer.missingOnPageCount, 0)
+    assert.equal(r.pageVsServer.extraOnPageCount, 1)
+    assert.equal(r.pageVsServer.changedCount, 1)
+    assert.deepEqual(r.pageVsServer.extraOnPage.map(x => x.id), ['n3'])
+    assert.deepEqual(r.pageVsServer.changed.map(x => x.id), ['n1'])
+    assert.ok(!r.findings.some(x => x.code === 'dangerous_deletions'))
+  } finally {
+    globalThis.fetch = origFetch
+    if (origWindow === undefined) delete globalThis.window
+    else globalThis.window = origWindow
+  }
+})

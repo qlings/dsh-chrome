@@ -7,14 +7,16 @@
  * 返回对象：
  *   { ok, summary, tabs, httpIns, findings, functionsTop, versionHits,
  *     exportCheck:{ok,nodeCount,linkCount,missingWires,nodeWiresStale,exportPayloadChars,exportPayloadBytes,exportError},
- *     viewport, envRefs, unresolvedEnvRefs, sensitiveDebug, versionCheck:{client,server,ok,error?} }
+ *     viewport, envRefs, unresolvedEnvRefs, sensitiveDebug,
+ *     versionCheck:{client,server,ok,error?}, pageVsServer:{checked,...} }
  *
  * 检查：重复 http in、备份/弃用 tab 仍有入口、wires 目标缺失/跨 tab、
  *       createCompleteNodeSet 导出后 wires 是否与视觉连线一致、http in 无出口、
  *       http response 无入口、空函数/多输出无 return、版本相关函数行号、
  *       活动流程全部在视口外、env.get 未在流程 env 声明、debug 接在敏感上游、
  *       RED.nodes.version() 与 GET /flow/flows.rev 不一致（页面 rev 过期）、
- *       node.wires 与 createCompleteNodeSet() 不一致、导出体积。
+ *       node.wires 与 createCompleteNodeSet() 不一致、导出体积、
+ *       页面快照比服务端少节点/多节点/字段变化（保存是全量覆盖，少节点可能被删）。
  * 不打印 headers 的值；只统计凭据类头数量。
  */
 (async () => {
@@ -291,8 +293,9 @@
       '。调试原始响应会显示 Token/密钥，排查后移除或改接脱敏摘要');
   }
 
-  // ---------- 页面 rev 是否过期（只读 GET /flow/flows） ----------
+  // ---------- 页面 rev 是否过期 + 页面快照/服务端全量差异（只读 GET /flow/flows） ----------
   let versionCheck = null;
+  let serverFlowList = null;
   try {
     if (typeof window !== 'undefined' && typeof fetch === 'function' && typeof RED.nodes.version === 'function') {
       const client = RED.nodes.version();
@@ -300,6 +303,7 @@
       if (!res.ok) throw new Error('GET /flow/flows HTTP ' + res.status);
       const body = await res.json();
       const server = body && body.rev != null ? String(body.rev) : null;
+      if (body && Array.isArray(body.flows)) serverFlowList = body.flows;
       versionCheck = { client: client == null ? null : String(client), server, ok: !!(client && server && String(client) === server) };
       if (client && server && String(client) !== server) {
         add('P0', 'stale_revision',
@@ -312,6 +316,87 @@
   } catch (e) {
     versionCheck = { skipped: false, error: String(e && e.message || e) };
     add('WARN', 'version_check_failed', '未能读取 GET /flow/flows 校验页面 rev：' + versionCheck.error);
+  }
+
+  // 保存会把编辑器的全量快照整体 POST 到 /flow/flows，不是只提交当前 tab。
+  // rev 相等也不代表页面节点齐全：本次实卡页面 696 条、服务端 700 条，当前接口
+  // 在页面里被清空但 dirty=true，直接保存会删掉服务端那 4 个节点。
+  let pageVsServer = null;
+  try {
+    if (Array.isArray(serverFlowList) && Array.isArray(exported)) {
+      const serverById = {};
+      for (const sn of serverFlowList) if (sn && sn.id) serverById[sn.id] = sn;
+      const missingOnPage = [];
+      const changedOnPage = [];
+      for (const sn of serverFlowList) {
+        if (!sn || !sn.id) continue;
+        const pn = expById[sn.id];
+        if (!pn) {
+          missingOnPage.push({ id: sn.id, type: sn.type || '', name: sn.name || sn.label || '', z: sn.z || null, tab: tabLabel(sn.z) });
+        } else {
+          let same = false;
+          try { same = canonicalValue(pn) === canonicalValue(sn); } catch (e) { same = false; }
+          if (!same) changedOnPage.push({ id: sn.id, type: sn.type || '', name: pn.name || sn.name || pn.label || sn.label || '', z: sn.z || null, tab: tabLabel(sn.z) });
+        }
+      }
+      const extraOnPage = [];
+      for (const pn of exp) {
+        if (!pn || !pn.id) continue;
+        if (!serverById[pn.id]) extraOnPage.push({ id: pn.id, type: pn.type || '', name: pn.name || pn.label || '', z: pn.z || null, tab: tabLabel(pn.z) });
+      }
+      const groupMap = new Map();
+      const groupOf = (ws) => {
+        const k = ws || '(config)';
+        if (!groupMap.has(k)) {
+          groupMap.set(k, {
+            id: ws || null, label: ws ? tabLabel(ws) : '(全局/配置/页签)',
+            serverNodes: 0, pageNodes: 0, missingOnPage: 0, extraOnPage: 0, changed: 0
+          });
+        }
+        return groupMap.get(k);
+      };
+      for (const sn of serverFlowList) if (sn && sn.id) groupOf(sn.z).serverNodes++;
+      for (const pn of exp) if (pn && pn.id) groupOf(pn.z).pageNodes++;
+      for (const x of missingOnPage) groupOf(x.z).missingOnPage++;
+      for (const x of extraOnPage) groupOf(x.z).extraOnPage++;
+      for (const x of changedOnPage) groupOf(x.z).changed++;
+      const groups = [...groupMap.values()].filter(g => g.missingOnPage || g.extraOnPage || g.changed);
+      const activeGroup = active == null ? null : groupMap.get(active);
+      pageVsServer = {
+        checked: true,
+        serverTotal: serverFlowList.length,
+        pageTotal: exp.length,
+        missingOnPageCount: missingOnPage.length,
+        extraOnPageCount: extraOnPage.length,
+        changedCount: changedOnPage.length,
+        missingOnPage: missingOnPage.slice(0, 50),
+        extraOnPage: extraOnPage.slice(0, 50),
+        changed: changedOnPage.slice(0, 50),
+        missingOnPageTruncated: missingOnPage.length > 50,
+        extraOnPageTruncated: extraOnPage.length > 50,
+        changedTruncated: changedOnPage.length > 50,
+        activeWorkspace: activeGroup ? {
+          id: active, label: activeGroup.label, serverNodes: activeGroup.serverNodes,
+          pageNodes: activeGroup.pageNodes, missingOnPage: activeGroup.missingOnPage,
+          extraOnPage: activeGroup.extraOnPage, changed: activeGroup.changed
+        } : null,
+        groups
+      };
+      if (missingOnPage.length) {
+        const names = missingOnPage.slice(0, 5).map(x =>
+          '「' + (x.name || x.id) + '」(' + (x.type || '?') + '/' + x.tab + ')').join('、');
+        add('P0', 'dangerous_deletions',
+          '页面快照比服务端少 ' + missingOnPage.length + ' 条记录（' + names +
+          (missingOnPage.length > 5 ? ' 等' : '') + '）。保存提交的是全量 flows，成功保存会从服务端删除缺失的节点；' +
+          '当前活动流程「' + ((activeGroup && activeGroup.label) || active || '?') + '」缺 ' +
+          ((activeGroup && activeGroup.missingOnPage) || 0) + ' 条。先确认是否有意删除；非有意时不要保存，刷新/重开以恢复服务端版本');
+      }
+    } else {
+      pageVsServer = { checked: false, reason: serverFlowList ? 'createCompleteNodeSet 结果不可用' : 'GET /flow/flows 未返回 flows 数组' };
+    }
+  } catch (e) {
+    pageVsServer = { checked: false, error: String(e && e.message || e) };
+    add('WARN', 'page_vs_server_diff_failed', '页面快照与服务端 flows 对比失败：' + pageVsServer.error);
   }
 
   const levels = {};
@@ -342,6 +427,7 @@
     envRefs, flowEnvNames, unresolvedEnvRefs,
     sensitiveDebug,
     versionCheck,
+    pageVsServer,
     exportCheck: {
       ok: !exportError && missingWires.length === 0,
       nodeCount: Array.isArray(exported) ? exported.length : null,
@@ -356,4 +442,11 @@
   };
 
   function isinstanceNum(v) { return typeof v === 'number' && isFinite(v); }
+  function canonicalValue(v) {
+    if (v === undefined) return 'undefined';
+    if (v === null || typeof v !== 'object') return JSON.stringify(v);
+    if (Array.isArray(v)) return '[' + v.map(x => x === undefined ? 'null' : canonicalValue(x)).join(',') + ']';
+    return '{' + Object.keys(v).filter(k => v[k] !== undefined).sort()
+      .map(k => JSON.stringify(k) + ':' + canonicalValue(v[k])).join(',') + '}';
+  }
 })()
