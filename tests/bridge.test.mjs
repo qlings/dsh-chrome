@@ -4,6 +4,7 @@
  */
 import { Bridge } from '../lib/bridge.js'
 import { mkdtemp, writeFile } from 'node:fs/promises'
+import http from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -198,6 +199,44 @@ console.log('8) 未投递：重试有上限，超时清空')
     ok(err.detail && err.detail.delivered === false && err.detail.attempts >= 1, '重试过，但从未投递', JSON.stringify(err.detail))
     ok(err.detail.attempts <= 3, '重试次数有上限', String(err.detail.attempts))
     ok(bridge.queue.length === 0, '超时后清空队列', String(bridge.queue.length))
+  } finally { await bridge.stop() }
+}
+
+/* ---------------- 9. 大结果跨 TCP 分片的 UTF-8 不能被拆坏 ---------------- */
+console.log('9) /result：中文跨分片仍完整回传')
+{
+  const bridge = new Bridge({ port: 18979 })
+  await bridge.start()
+  try {
+    await fetch('http://127.0.0.1:18979/poll?ext=t&wait=0').then((r) => r.json())
+    const pending = bridge.call('eval', {}, { timeoutMs: 3000, retryMs: 80 }).catch((e) => e)
+    const got = await fetch('http://127.0.0.1:18979/poll?ext=t&wait=0').then((r) => r.json())
+    ok(got && got.cmd && got.cmd.action === 'eval', '命令投递出去')
+
+    const original = { name: '组织前端参数', markers: '项目管理新增编辑保存部署' }
+    const body = Buffer.from(JSON.stringify({ cmdId: got.cmd.id, ok: true, data: { ok: true, type: 'object', value: original } }), 'utf8')
+    const firstHan = body.indexOf(Buffer.from('组', 'utf8'))
+    ok(firstHan > 0, '测试载荷里找到中文起始字节')
+    const splitAt = firstHan + 1 // 故意劈在“组”的三个 UTF-8 字节中间
+    const response = await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1', port: 18979, path: '/result', method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': body.length },
+      }, (res) => {
+        let data = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk) => { data += chunk })
+        res.on('end', () => resolve({ status: res.statusCode, body: data }))
+      })
+      req.on('error', reject)
+      req.write(body.subarray(0, splitAt))
+      setTimeout(() => req.end(body.subarray(splitAt)), 30)
+    })
+    const result = await pending
+    ok(response.status === 200, '桥接受分片请求', String(response.status))
+    ok(result && result.ok === true && result.value && result.value.name === original.name, '跨分片的中文没有损坏', result && result.value && result.value.name)
+    ok(JSON.stringify(result).includes(original.markers), '后续中文同样完整', JSON.stringify(result).slice(-160))
+    ok(!JSON.stringify(result).includes('\ufffd'), '结果不含替换字符 U+FFFD')
   } finally { await bridge.stop() }
 }
 

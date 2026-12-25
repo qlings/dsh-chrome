@@ -2,6 +2,18 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.39.1 改了什么（大结果跨 TCP 分片时中文被写坏）
+
+任务：在 ESB「项目新增」部署时，把 `RED.nodes.createCompleteNodeSet()` 的大对象经 `eval + saveTo` 导出用于逐节点比对和上传。编辑器里节点名原本是“组织前端参数”，落盘 JSON 里却成了“��织前端参数”。用 ASCII `\uXXXX` 转义后再落盘则完全正常，说明页面数据本身没坏，损坏发生在扩展回传后的宿主桥读取阶段。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| 大量中文的 `eval` 结果落盘后偶发出现 `U+FFFD`，备份/部署载荷可能静默写坏且 `saveTo` 仍回成功 | `readJson` 对每个 HTTP `data` 分片直接 `text += chunk`，Buffer 被逐片按 UTF-8 解码；三个字节的中文正好跨 TCP 分片时无法还原。原始结果越大越容易命中 | `readJson` 先收集原始 Buffer，`end` 后用 `Buffer.concat(chunks).toString('utf8')` 整包解码；新增 `bridge.test.mjs` 第 9 组，把 `/result` 请求体故意劈在“组”的 UTF-8 字节中间，断言回传中文与后续文本完整、不含替换字符 |
+
+自测：`node --check lib/bridge.js tests/bridge.test.mjs`；`node --test tests/bridge.test.mjs` 通过（含新增跨分片 UTF-8 回归）；显式列出全部 `tests/*.test.mjs` 跑全量，22 个文件、38 项通过。`chrome` skill §0.6 补充旧宿主应急 ASCII 转义落盘及语义校验方法；`node-red-flow-edit`、`xterminal-mcp`、`mes-interface-doc` 同步更新本次部署/字段类型经验。
+
+升级注意：本次代码只改宿主 `lib/bridge.js`，**重启 DSH 后生效**；不改扩展 `extension/`，无需重载扩展或刷新业务页。已提升版本号到 1.39.1，未 push、未发版。当前会话仍运行旧宿主代码，未重启前处理大对象备份仍须按 `chrome` skill 的 ASCII 转义与回读校验执行。
+
 ## 1.39.0 改了什么（networkLog 的 frame 过滤漏 CDP 失败行；flow-health 查 rev 漂移 / node.wires）
 
 任务：在 ESB `orderPlan/sync` 改完 95 个节点后点保存，一直提示「部署失败: 服务器没有响应」。`ajaxError` 是 `status=0`，`networkLog frame:91 filter:flows` 只剩一条探针 GET，CDP 里明明有的 `POST /flow/flows` 失败行没出现；`flow-health` 也只查 wires/dirty，不知道页面 rev 已经过期、node.wires 与导出不一致。门户 reload 后设计器 iframe 还消失了。
