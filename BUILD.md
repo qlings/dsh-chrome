@@ -76,7 +76,7 @@ tar -czf .\dsh-chrome-1.22.0.tgz -C (Split-Path $stage) package
 node --test tests/*.test.mjs
 ```
 
-当前 22 个文件，全部是**无浏览器的单元测试**：假 DOM、假桥、假 `chrome.*`。覆盖动作分发、错误码、桥的队列与鉴权、CDP 事件时序、netBlock 钩子、页面函数（read/outline/click/check/tables）、skill 注册、JSONL 脱敏。
+当前 23 个文件，全部是**无浏览器的单元测试**：假 DOM、假桥、假 `chrome.*`。覆盖动作分发、错误码、桥的队列与鉴权、CDP 事件时序、netBlock 钩子、页面函数（read/outline/click/check/tables）、skill 注册、JSONL 脱敏。
 
 | 文件 | 盯的东西 |
 |---|---|
@@ -95,6 +95,7 @@ node --test tests/*.test.mjs
 | `tabevents.test.mjs` | 标签创建/关闭留证 |
 | `v114.test.mjs` | 片段、超时抢救、authFrom、版本方向 |
 | `flow-health.test.mjs` | 活动流程离屏、离群坐标、未声明 env、敏感 debug、旧 wires 回归 |
+| `clipboard.test.mjs` | captureClipboard 的 MAIN-world hook、还原与函数序列化自包含 |
 
 真机冒烟（不进 CI，需要真 Chrome）：`diag` → `frames` → `read` → `outline` → `rows` → `check` → `flow`。
 
