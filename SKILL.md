@@ -92,8 +92,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 > 反面教材（2026-12-01）：统计 220 个菜单的数据量时，不知道 `eval` 有 `saveTo`，最后起了一个本地 HTTP server 让页面 POST 出来——完全没必要。
 
 > **`saveTo` 的路径基准（1.26.0 补）**：只写文件名（`"a.json"`）落 `~/.dsh/chrome/out/`；**带目录的相对路径按宿主进程目录解析**（DSH 的 cwd 是 profile 目录，通常 `~/.dsh/profiles/desktop`），**不是会话工作区**——要落到工作区就传绝对路径。回执末尾会写本次的基准目录。2026-12-02 排查时文件散在 `~/.dsh/chrome/out`、`profiles/desktop`、工作区三处，就是没注意这条。
-> `eval` 结果超过 6000 字时回执会截断并提示「加 saveTo 落全量」（1.26.0 起），看到就照做，别原样重发。
-> **单条结果硬上限 2MB（1.33.0 说清楚）**：`saveTo` 要的是全量，但页面侧最多返回 2,000,000 字符，超了会按字段深度裁剪并把文件落成 `xxx.partial.json`、回执标“裁剪版，非全量”。2026-12-09 实测：14,385,235 字的页面规则只存下 2,823,920 字。要全量就按页/分批多次 `eval` 各自 `saveTo`，或 push 到 `window.__dshChunks` 再抢救；别把 `.partial` 当全量去解析。
+> **eval 的三个上限别混（1.41.0 说清楚）**：① `eval` 默认 `maxChars=12000`，超过就按字段深度裁剪（容器的字符串/深层字段被截短，结构仍是合法 JSON）；② 回执只显示前 6000 字；③ 硬上限 2,000,000 字（`maxChars:0` 或加 `saveTo` 时自动取这个）。1.41.0 起裁剪回执会写实际生效的 `maxChars=N（eval 默认值 / 2,000,000 字硬上限）`；以前不管哪个阈值都写成「超过单次 2MB 上限」（2026-12-25 实测 17,240 字被误报成 2MB）。要全量最省事是加 `saveTo`（自动 `maxChars:0` → 最多 2,000,000 字，超了仍落 `xxx.partial.json` 标“裁剪版，非全量”）。2026-12-09 实测：14,385,235 字的页面规则只存下 2,823,920 字。要全量就按页/分批多次 `eval` 各自 `saveTo`，或 push 到 `window.__dshChunks` 再抢救；别把 `.partial` 当全量去解析。
 > **大结果落盘后要核对文本完整（1.39.1 修）**：旧宿主桥把 POST 的每个 Buffer 分片单独转字符串，中文三字节序列跨分片时会静默变成 `U+FFFD`。实测同一份流程在编辑器里是“组织前端参数”，`eval + saveTo` 后却成“��织前端参数”。1.39.1 改为收齐原始 Buffer 后整包 UTF-8 解码；**改的是宿主 `lib/bridge.js`，需重启 DSH 才在当前进程生效**。当前宿主未重启时，备份或部署载荷可先返回 ASCII 转义字符串再落盘：`JSON.stringify(obj).replace(/[^\x00-\x7F]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))`；读回后对目标外节点做规范化语义比对/哈希校验，不能只信“已落盘”提示。
 
 ## 1. 看页面：outline → rows → read
@@ -121,7 +120,9 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 | 禁用元素 | 1.16.0 起直接报 `ELEMENT_DISABLED`，不再假装点成功；确要硬点加 `force:true` |
 | 浮层/下拉 | 选择器加 `:not([style*="display: none"])`，或先筛可见元素再给 ref |
 | 配置类任务（建对象/改配置） | **优先走页面自身的 REST**（`eval` 里同源 `fetch` + 登录态），保存后回 UI 列表核对；比在隐藏 iframe 里点 Element Plus 表单稳得多 |
-| 复制按钮（剪贴板） | `click` 加 `captureClipboard:true`（1.34.0）：点击后回执带 `clipboard`，明细里也有一份。Node-RED 调试窗口的复制按钮见 skill `esb-interface-backup` §2.2 |
+| 复制按钮（剪贴板） | `click` 加 `captureClipboard:true`（1.34.0）：点击后回执带 `clipboard`，明细里也有一份。1.41.0 修：原先 executor 没把 `captureClipboard` 传给 inPageClick，且 hook 装在隔离世界对页面 MAIN 的 `navigator.clipboard.writeText` 无效（Node-RED 调试窗口一直“未捕获到”）；现改为点击前临时在 MAIN world 注入 hook、点完读取并还原。Node-RED 配方见 skill `esb-interface-backup` §2.2 |
+
+**click 回执看得见点的是谁（1.41.0）**：带 `index` 时会写「第 6/46 个匹配」；图标按钮 `text` 为空时退到 `title`/`aria-label`；带 `index` 或 `text` 为空时附「上下文：…」（最近一段祖先文本，例如 Node-RED debug 的日期/节点名）。`autoVisible` 也会注明「N 个匹配里只有 1 个可见，自动选中」。`force:true` 从 1.41.0 起才真正传到 inPageClick（之前 lib 和 executor 都漏传）。
 
 **disabled 的正确解法**：先满足前置条件（表格先选中一行、勾选一条），或 `vue` + `call` 调组件方法；不要 `el.disabled=false` 后 `click()`——Vue 不认，弹窗不会开。
 
@@ -501,6 +502,16 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 - `chrome` SKILL §4：探针“请求体 1200 字”只是预览上限，排保存/上传故障时看 `postDataLength`/`networkDetail` 的原始总长，不要把预览当实际报文大小。
 - 本次只改 `snippets/flow-health.js`、测试与本 skill；1.39.1 的宿主桥整包 UTF-8 解码修复已在上一提交，仍需重启 DSH 才在当前进程生效。片段修改要同步 `~/.dsh/chrome/snippets/flow-health.js`（保留用户定制）后重新调用。
 
-### 12.10 维护约定
+### 12.10 本版新增（1.41.0）
+
+- `eval` 裁剪回执带实际 `maxChars`：`page.js` / 兜底的 `buildEvalResult` 都返回 `maxChars`；`lib/actions.js` 不再把默认 12000 字误写成「单次 2MB 上限」，区分「eval 默认值 12000 / 2,000,000 字硬上限」，并提示 `saveTo` 才会自动取全量。
+- `click captureClipboard` 真正可用：executor 把 `captureClipboard` 传给 `inPageClick`；并新增 `clipboardCaptureStart/Stop` 在点击前用 `chrome.scripting.executeScript({world:'MAIN'})` 临时 hook 页面的 `navigator.clipboard.writeText` 与 `document.execCommand('copy')`，点完读取并还原（结果标 `clipboardFrom:'main-world-hook'`）。inPageClick 另补跨世界 `copy` 事件兜底。`force` 也补上透传。
+- `click` 回执：带 `index` 写「第 x/y 个匹配」；图标按钮 text 为空时用 `title/aria-label`；带 index/text 为空时显示祖先上下文（如 debug 消息的日期/节点名）；`autoVisible` 说明自动选中的原因。page.js 的 clicked.info 新增 `title/aria/context`，回执不再只是一行 `<button>「」`。
+- `AUTH_HINT`（`lib/extra.js`）补 MOM 服务间调用 401 的特例：正文 `{"code":401,"msg":"未授权"}` 时先查是否直连应用端口（如 `:9910`），应走 Dapr `:3500` 或 `/v1.0/invoke/<app-id>/method/...`。
+- `flow-health` 新增（顶层 `daprHttpRequests` 供核对）：带 `dapr-api-token`/`dapr-app-id` 却不在 `:3500` → WARN `dapr_url_non_3500`；路径式 `/v1.0/invoke/...` 又带 `dapr-app-id` → WARN `dapr_invoke_with_appid`；`/api/v1/bsm|inv/` 与 app-id 不匹配 → WARN `dapr_appid_mismatch`。2026-12-25 的 19 个 tab 实跑：32 个内部调用全走 3500，只有那个 9910 节点会被报出。
+- `references/mom-backend.md` 补 `bsm → mom-bsm-svc`、应用直连端口（9910）不是授权入口、路径式 invoke 的注意事项、3500 metadata 的 `mom-opt-svc` 说明和「全环境比 URL」抓异类节点的方法。
+- 同步更新 `esb-interface-backup`（多环境说明、字段为空先比 payload 形状、调试复制按钮展开后 index 失真、flow-health 新 WARN）、`node-red-flow-edit`（数组入参、401 端口）、`xterminal-mcp`（`mcp.ps1` 预检 12335 并直接报「XTerminal 未监听」）。
+
+### 12.11 维护约定
 
 做完低代码页面任务后，按 skill `mom-lowcode-page-preview` §13 自检：有新写法就更新该 skill，并同步 `snippets/mom-lowcode-page.js`（改包内文件 + 覆盖 `~/.dsh/chrome/snippets/` 副本 + `node --check` + 提交 dsh-chrome 仓库）。只沉淀可复用结论，不写凭据和一次性业务数据。

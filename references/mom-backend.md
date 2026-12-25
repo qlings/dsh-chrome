@@ -49,6 +49,7 @@ ESB、服务间调用走的是 MOM 的 Dapr 入口，不是 7077 门户网关：
 |---|---|
 | `sm`（组织机构、人员）、`mes`、`lim`、`eam` 等 | `mom-mes-svc` |
 | `inv`（库存） | `mom-inventory-svc` |
+| `bsm`（备料单等间歇生产） | `mom-bsm-svc` |
 
 - 判据（2026-12-07 实测 `mom-mes-svc`）：
 
@@ -61,6 +62,10 @@ ESB、服务间调用走的是 MOM 的 Dapr 入口，不是 7077 门户网关：
 | **200** | 正常，返回同样的 `{code,msg,data}` |
 
 - 实测：`person/query` 928 条、`department/query` 82 条，均只带上述两个头 + `Content-Type`，无 Bearer。
+- **不要把应用直连端口当授权入口（2026-12-25，`192.168.0.3` 实测）**：`POST http://<host>:9910/api/v1/bsm/prepareMaterialOrder/query` 即使带同样的 `dapr-api-token` + `dapr-app-id: mom-bsm-svc` 也回 `401 {"code":401,"msg":"未授权"}`；同一请求换到 `:3500` 即 200。`9910` 是 bsm 服务自身的端口（该端口的 `doc.html`/Swagger 也在），ESB/服务间调用一律走 `:3500`。看到 dapr 头齐全却 401，先核对端口。
+- 备选路径式 invoke：`POST http://<host>:3500/v1.0/invoke/<app-id>/method/api/v1/...`，**只带 `dapr-api-token`，不要再带 `dapr-app-id`**（两种写法叠加实测 404）；`/v1.0/invoke/mom-bsm-svc/method/api/v1/bsm/prepareMaterialOrder/query` 实测 200。
+- `:3500/v1.0/metadata` 显示 `id=mom-opt-svc`（入口 sidecar），请求按 `dapr-app-id` 头路由到目标服务；不是在说「3500 只对应一个 app」。
+- 全环境对比法：`GET /flow/flows` 里逐个 `http request` 比 URL。2026-12-25 这套 19 个 tab 中，32 个内部调用全走 `http://127.0.0.1:3500`，唯一一个 `http://192.168.0.3:9910/...` 的节点就是那个 401 的节点（`flow-health` 会报 `dapr_url_non_3500` / `dapr_invoke_with_appid`）。
 - 浏览器里 `fetch` 会被 CORS 挡（3500 与 7077 不同端口）——用 `pwsh Invoke-WebRequest` 直连验证（见 §9 的思路，普通 REST 不必上裸 socket）。
 - 与 `/esb/api/*` 区分：`/esb/api` 是 Node-RED 对外路由，网关 15s 超时会回 404 HTML（见 §8）。
 
@@ -411,5 +416,4 @@ function Send-Raw($host_, $path, $headers, $body, $timeoutMs) {
    就 `chrome fetch` 同一个 URL 落盘再比 md5——本次两边一致（15288 字），说明没走缓存旧版。
 5. 这些文件**一般 root 所有**：能看不能写。改页面属于发布，必须走用户的发布流程；
    「直接改线上文件」多数场景是禁止的，别自作主张。
-
 

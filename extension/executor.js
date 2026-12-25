@@ -648,18 +648,99 @@ function buildEvalResult(parsed, opts = {}) {
     try { trimmedJson = JSON.stringify(trimEvalValue(value, limit)) } catch { trimmedJson = null }
     if (trimmedJson !== null) {
       return {
-        ok: true, runId, type, value: JSON.parse(trimmedJson), truncated: true, valueLength: json.length,
+        ok: true, runId, type, value: JSON.parse(trimmedJson), truncated: true, valueLength: json.length, maxChars: limit,
         note: '返回值 ' + json.length + ' 字，超过 maxChars=' + limit + '，已按字段裁剪。要全文：加大 maxChars，或加 saveTo 落盘。',
         ...via, ...picked,
       }
     }
     return {
-      ok: true, runId, type, value: json.slice(0, limit), truncated: true, valueLength: json.length,
+      ok: true, runId, type, value: json.slice(0, limit), truncated: true, valueLength: json.length, maxChars: limit,
       note: '返回值 ' + json.length + ' 字，超过 maxChars=' + limit + '，且无法安全裁剪，只给前 ' + limit + ' 字（字符串预览，不是合法 JSON）。',
       ...via, ...picked,
     }
   }
   try { return { ok: true, runId, type, value: JSON.parse(json), ...via, ...picked } } catch { return { ok: true, runId, type, value: json, ...via, ...picked } }
+}
+
+/* ------------------------------------------------------------------ */
+/* 剪贴板捕获：MAIN world hook（1.41.0）                               */
+/* ------------------------------------------------------------------ */
+/* page.js 的 inPageClick 跑在 ISOLATED world，改那里的 navigator/       */
+/* document.execCommand 影响不到页面自己 MAIN world 的调用（Node-RED    */
+/* 调试窗口的复制走的就是 MAIN 的 navigator.clipboard.writeText）。      */
+/* 所以 captureClipboard 的可靠做法是：点击前用 executeScript 在 MAIN   */
+/* world 临时 hook，点完读取并还原。这两个函数会被序列化进页面，必须     */
+/* 完全自包含、不能引用外部变量。                                        */
+
+export function clipboardCaptureStart() {
+  try {
+    const w = window
+    let state = w.__dshClipboardCapture
+    if (!state) {
+      state = { v: 1, values: [], origWriteText: null, hasWriteText: false, origExec: null, hasExec: false }
+      w.__dshClipboardCapture = state
+      try {
+        const nav = w.navigator
+        const orig = nav && nav.clipboard && nav.clipboard.writeText
+        if (orig) {
+          state.origWriteText = orig
+          state.hasWriteText = true
+          nav.clipboard.writeText = function (t) {
+            try { state.values.push(String(t)) } catch (e) {}
+            try { return orig.call(nav.clipboard, t) } catch (e) { return Promise.resolve() }
+          }
+        }
+      } catch (e) {}
+      try {
+        if (typeof document.execCommand === 'function') {
+          const origDoc = document.execCommand
+          const oe = origDoc.bind(document)
+          state.origExec = origDoc
+          state.hasExec = true
+          document.execCommand = function (cmd) {
+            if (String(cmd).toLowerCase() === 'copy') {
+              try {
+                const ae = document.activeElement
+                const v = ae && (ae.value !== undefined ? ae.value : ae.textContent)
+                if (v != null && String(v) !== '') state.values.push(String(v))
+              } catch (e) {}
+            }
+            return oe.apply(null, arguments)
+          }
+        }
+      } catch (e) {}
+    }
+    state.values.length = 0
+    return { ok: true }
+  } catch (e) { return { ok: false, error: String(e && e.message || e) } }
+}
+
+export function clipboardCaptureStop() {
+  try {
+    const state = window.__dshClipboardCapture
+    if (!state) return ''
+    const value = state.values.length ? state.values[state.values.length - 1] : ''
+    try {
+      if (state.hasWriteText && window.navigator && window.navigator.clipboard) {
+        window.navigator.clipboard.writeText = state.origWriteText
+      }
+    } catch (e) {}
+    try { if (state.hasExec) document.execCommand = state.origExec } catch (e) {}
+    try { delete window.__dshClipboardCapture } catch (e) { window.__dshClipboardCapture = null }
+    return value == null ? '' : String(value)
+  } catch (e) { return '' }
+}
+
+function clipboardCaptureInject(tabId, func) {
+  return chrome.scripting.executeScript({
+    target: { tabId, allFrames: true }, world: 'MAIN', func,
+  }).catch(() => null)
+}
+
+async function clipboardCaptureStopAll(tabId) {
+  const rs = await clipboardCaptureInject(tabId, clipboardCaptureStop)
+  const vals = (rs || []).map((x) => x && x.result).filter((v) => typeof v === 'string' && v !== '')
+  return vals.length ? vals[vals.length - 1] : ''
 }
 
 async function waitTabReady(tabId, timeoutMs = 8000) {
@@ -1234,17 +1315,44 @@ export async function runCommand(cmd) {
 
       case 'click': {
         const { tab, via: v } = await loc(); via = v
-        const result = await exec(tab.id, 'inPageClick', {
-          ref: p.ref, selector: p.selector, text: p.text, index: p.index,
-          label: p.label, role: p.role, placeholder: p.placeholder, name: p.name, ariaLabel: p.ariaLabel,
-          rowText: p.rowText, in: p.in, target: p.target, rowMatch: p.rowMatch,
-          retry: p.retry, expect: p.expect,
-          exact: p.exact,
-          dryRun: p.dryRun,
-        }, { timeoutMs: Math.max(8000, Number(p.timeoutMs) || 20000), frameId: p.frame })
-        if (!result.ok || result.dryRun) { data = { ...result, tab: tabBrief(tab) }; break }
+        const wantClip = p.captureClipboard === true
+        let clipHook = false
+        if (wantClip && p.dryRun !== true) {
+          // 1.41.0：在 MAIN world 临时 hook 剪贴板（1.34.0 的 isolated 世界 hook
+          // 对页面的 navigator.clipboard.writeText 不生效），点完读取并还原。
+          clipHook = Boolean(await clipboardCaptureInject(tab.id, clipboardCaptureStart))
+        }
+        let result
+        try {
+          result = await exec(tab.id, 'inPageClick', {
+            ref: p.ref, selector: p.selector, text: p.text, index: p.index,
+            label: p.label, role: p.role, placeholder: p.placeholder, name: p.name, ariaLabel: p.ariaLabel,
+            rowText: p.rowText, in: p.in, target: p.target, rowMatch: p.rowMatch,
+            retry: p.retry, expect: p.expect,
+            exact: p.exact,
+            dryRun: p.dryRun,
+            captureClipboard: wantClip,
+            force: p.force === true,
+          }, { timeoutMs: Math.max(8000, Number(p.timeoutMs) || 20000), frameId: p.frame })
+        } catch (err) {
+          if (clipHook) await clipboardCaptureStopAll(tab.id)
+          throw err
+        }
+        if (!result.ok || result.dryRun) {
+          if (clipHook) await clipboardCaptureStopAll(tab.id)
+          data = { ...result, tab: tabBrief(tab) }; break
+        }
         await sleep(Number(p.afterMs) || 900)
         await waitTabReady(tab.id, 8000)
+        if (clipHook) {
+          const mainClip = await clipboardCaptureStopAll(tab.id)
+          if (mainClip && !result.clipboardCaptured) {
+            result.clipboard = mainClip
+            result.clipboardCaptured = true
+            result.clipboardCount = (Number(result.clipboardCount) || 0) + 1
+            result.clipboardFrom = 'main-world-hook'
+          }
+        }
         const after = await chrome.tabs.get(tab.id).catch(() => tab)
         data = await attachDelta(tab.id, { ...result, tab: tabBrief(after) }, { noDelta: p.noDelta })
         break

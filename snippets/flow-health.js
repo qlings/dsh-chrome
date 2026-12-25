@@ -6,6 +6,7 @@
  *
  * 返回对象：
  *   { ok, summary, tabs, httpIns, findings, functionsTop, versionHits,
+ *     daprHttpRequests,
  *     exportCheck:{ok,nodeCount,linkCount,missingWires,nodeWiresStale,exportPayloadChars,exportPayloadBytes,exportError},
  *     viewport, envRefs, unresolvedEnvRefs, sensitiveDebug,
  *     versionCheck:{client,server,ok,error?}, pageVsServer:{checked,...} }
@@ -14,6 +15,8 @@
  *       createCompleteNodeSet 导出后 wires 是否与视觉连线一致、http in 无出口、
  *       http response 无入口、空函数/多输出无 return、版本相关函数行号、
  *       活动流程全部在视口外、env.get 未在流程 env 声明、debug 接在敏感上游、
+ *       http request 带 Dapr 头但 URL 不是 :3500（疑似直连应用端口 → 401 未授权）、
+ *       路径式 invoke 又带 dapr-app-id / app-id 与 /api/v1/<模块>/ 不匹配、
  *       RED.nodes.version() 与 GET /flow/flows.rev 不一致（页面 rev 过期）、
  *       node.wires 与 createCompleteNodeSet() 不一致、导出体积、
  *       页面快照比服务端少节点/多节点/字段变化（保存是全量覆盖，少节点可能被删）。
@@ -108,6 +111,52 @@
       add('P0', 'duplicate_http_in', '同一入口 ' + k + ' 出现在 ' + arr.length + ' 个地方：' +
         arr.map(n => '「' + tabLabel(n.z) + '」').join(', '));
     }
+  }
+
+  // ---------- Dapr 内部调用入口（2026-12-25）----------
+  // 本环境 32 个内部调用走 http://127.0.0.1:3500 + dapr-api-token/dapr-app-id；
+  // 唯一那个 http://<host>:9910/... 会回 401 {"code":401,"msg":"未授权"}。
+  const daprHttpRequests = [];
+  const DAPR_EXPECT_APP = { bsm: 'mom-bsm-svc', inv: 'mom-inventory-svc' };
+  for (const n of all) {
+    if (n.type !== 'http request') continue;
+    const hs = Array.isArray(n.headers) ? n.headers : [];
+    const hmap = {};
+    for (const h of hs) {
+      if (h) hmap[String(h.keyValue || h.key || '').toLowerCase()] = String(h.valueValue != null ? h.valueValue : (h.value || ''));
+    }
+    const hasToken = !!hmap['dapr-api-token'];
+    const appId = hmap['dapr-app-id'] || '';
+    if (!hasToken && !appId) continue;
+    const url = String(n.url || '');
+    const where = 'tab「' + tabLabel(n.z) + '」的「' + (n.name || n.id) + '」';
+    const isInvoke = /\/v1\.0\/invoke\//.test(url);
+    const hostM = url.match(/^https?:\/\/([^/]+)/i);
+    const hostPort = hostM ? hostM[1] : '';
+    const portM = hostPort.match(/:(\d+)$/);
+    const port = portM ? portM[1] : (hostM ? (/^https:/i.test(url) ? '443' : '80') : '');
+    if (hasToken || appId) {
+      if (port && port !== '3500') {
+        add('WARN', 'dapr_url_non_3500',
+          where + '带着 dapr 头却调用 ' + url.slice(0, 120) + '（端口 ' + port + '），不是 :3500 Dapr 入口；' +
+          '直连应用端口（如 bsm 的 :9910）会回 401 未授权。改用 http://127.0.0.1:3500 同路径并保留 dapr 头，' +
+          '或 /v1.0/invoke/<app-id>/method/<path>');
+      }
+      if (isInvoke && appId) {
+        add('WARN', 'dapr_invoke_with_appid',
+          where + '用路径式 /v1.0/invoke/...，又带了 dapr-app-id 头；两种写法叠加实测 404，去掉 dapr-app-id 只留 dapr-api-token');
+      }
+      const pm = url.match(/\/api\/v1\/([^/]+)\//);
+      const expectApp = pm && DAPR_EXPECT_APP[String(pm[1]).toLowerCase()];
+      if (expectApp && appId && appId !== expectApp) {
+        add('WARN', 'dapr_appid_mismatch',
+          where + '的 dapr-app-id=' + appId + '，但路径 /api/v1/' + pm[1] + '/ 预期 ' + expectApp);
+      }
+    }
+    daprHttpRequests.push({
+      tab: tabLabel(n.z), node: n.name || n.id, url: url.slice(0, 200), appId,
+      hasDaprToken: hasToken, via: isInvoke ? 'path-invoke' : 'header-routing',
+    });
   }
 
   // ---------- exported wires ----------
@@ -410,12 +459,14 @@
       httpIn: all.filter(n => n.type === 'http in').length,
       httpRequest: all.filter(n => n.type === 'http request').length,
       httpResponse: all.filter(n => n.type === 'http response').length,
+      daprHttpRequests: daprHttpRequests.length,
       findings: levels, secretHeaders: secretCount, envRefs: allEnvRefs.length,
       unresolvedEnvRefs: unresolvedEnvRefs.length, sensitiveDebug: sensitiveDebug.length, dirty,
       versionCheckOk: versionCheck ? versionCheck.ok === true : null
     },
     tabs: tabRows,
     httpIns,
+    daprHttpRequests,
     findings,
     functionsTop: top.slice(0, 12),
     versionHits,

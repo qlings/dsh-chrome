@@ -258,3 +258,41 @@ test('flow-health: pageVsServer classifies changed/extra nodes by value and igno
     else globalThis.window = origWindow
   }
 })
+
+test('flow-health: Dapr header calls outside :3500 and path-invoke + app-id are flagged', async () => {
+  const tab = { id: 'tabDapr', label: '领料接口', type: 'tab', disabled: false, env: [] }
+  const headers = (appId) => [
+    { keyType: 'other', keyValue: 'dapr-api-token', valueValue: 'x' },
+    { keyType: 'other', keyValue: 'dapr-app-id', valueValue: appId || 'mom-bsm-svc' },
+  ]
+  const direct = {
+    id: 'd1', type: 'http request', z: tab.id, name: '直连 9910', x: 100, y: 100,
+    url: 'http://192.168.0.3:9910/api/v1/bsm/prepareMaterialOrder/finished', headers: headers(),
+  }
+  const good = {
+    id: 'g1', type: 'http request', z: tab.id, name: '走 Dapr 3500', x: 200, y: 100,
+    url: 'http://127.0.0.1:3500/api/v1/bsm/prepareMaterialOrder/finished', headers: headers(),
+  }
+  const mixed = {
+    id: 'm1', type: 'http request', z: tab.id, name: '路径式还带 app-id', x: 300, y: 100,
+    url: 'http://127.0.0.1:3500/v1.0/invoke/mom-bsm-svc/method/api/v1/bsm/prepareMaterialOrder/query', headers: headers(),
+  }
+  const wrongApp = {
+    id: 'w1', type: 'http request', z: tab.id, name: 'app-id 配错', x: 400, y: 100,
+    url: 'http://127.0.0.1:3500/api/v1/bsm/prepareMaterialOrder/query', headers: headers('mom-mes-svc'),
+  }
+  const nodes = [direct, good, mixed, wrongApp]
+  const { RED, document } = makeContext({ tabs: [tab], nodes })
+  const r = await run(RED, document)
+  const byCode = (code) => r.findings.filter(x => x.code === code)
+  assert.equal(byCode('dapr_url_non_3500').length, 1)
+  assert.match(byCode('dapr_url_non_3500')[0].msg, /直连 9910/)
+  assert.match(byCode('dapr_url_non_3500')[0].msg, /3500/)
+  assert.equal(byCode('dapr_invoke_with_appid').length, 1)
+  assert.match(byCode('dapr_invoke_with_appid')[0].msg, /路径式还带 app-id/)
+  assert.equal(byCode('dapr_appid_mismatch').length, 1)
+  assert.match(byCode('dapr_appid_mismatch')[0].msg, /mom-mes-svc/)
+  assert.equal(r.daprHttpRequests.length, 4)
+  assert.equal(r.daprHttpRequests.find(x => x.node === '走 Dapr 3500').hasDaprToken, true)
+  assert.ok(!r.findings.some(x => x.code === 'dapr_url_non_3500' && x.msg.includes('走 Dapr 3500')))
+})

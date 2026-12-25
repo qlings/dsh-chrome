@@ -255,5 +255,55 @@ const fakeBridge = (handler) => ({ call: async (action, params) => handler(actio
   await fs.rm(dir, { recursive: true, force: true })
 }
 
+/* 17. eval 截断回执写实际 maxChars（1.41.0） */
+{
+  console.log('17) eval 截断回执按实际 maxChars')
+  const mk = (extra) => fakeBridge(() => Object.assign({
+    ok: true, tab, type: 'object', value: { a: 1 }, world: 'MAIN', truncated: true, valueLength: 17240,
+  }, extra))
+  const r = await performAction(mk({ maxChars: 12000 }), 'eval', { code: 'x' }, { root: 'C:/tmp/chrome-test' })
+  ok(/maxChars=12000（eval 默认值）/.test(r.message), '默认阈值写明 12000', r.message)
+  ok(!/2MB 上限/.test(r.message), '不再误报 2MB', r.message)
+  const r2 = await performAction(mk({ maxChars: 2000000 }), 'eval', { code: 'x' }, { root: 'C:/tmp/chrome-test' })
+  ok(/maxChars=2000000（2,000,000 字硬上限）/.test(r2.message), '硬上限文案', r2.message)
+  const r3 = await performAction(mk({}), 'eval', { code: 'x' }, { root: 'C:/tmp/chrome-test' })
+  ok(/本次 maxChars 上限/.test(r3.message), '旧扩展不带 maxChars 时有兜底文案', r3.message)
+}
+
+/* 18. click 回执带 index/上下文/title，force+captureClipboard 透传（1.41.0） */
+{
+  console.log('18) click 回执与参数透传')
+  const calls = []
+  const bridge = fakeBridge((action, p) => {
+    calls.push({ action, p })
+    if (action !== 'click') throw new Error('unexpected ' + action)
+    return {
+      ok: true, tab, how: 'selector', attempts: 1, matched: 46, url: 'https://example.com',
+      clicked: { tag: 'button', text: '', title: '复制值', aria: '', context: '2026/12/25 09:19:40 节点: debug 39 msg.payload : array[1]', href: '' },
+    }
+  })
+  const r = await performAction(bridge, 'click', { selector: 'button', index: 5, force: true, captureClipboard: true }, { root: 'C:/tmp/chrome-test' })
+  const c = calls.find(x => x.action === 'click')
+  ok(c && c.p.index === 5 && c.p.force === true && c.p.captureClipboard === true, 'index/force/captureClipboard 透传到桥', JSON.stringify(c && c.p))
+  ok(/第 6\/46 个匹配/.test(r.message), '回执写第 x/y 个匹配', r.message)
+  ok(/「复制值」/.test(r.message), '图标按钮退回 title', r.message)
+  ok(/上下文：2026\/12\/25 09:19:40/.test(r.message), '带祖先上下文', r.message)
+
+  const b2 = fakeBridge(() => ({ ok: true, tab, clicked: { tag: 'button', text: '复制', context: '' }, attempts: 1, clipboardCaptured: true, clipboard: '{"code":401}', clipboardFrom: 'main-world-hook' }))
+  const r2 = await performAction(b2, 'click', { text: '复制', captureClipboard: true }, { root: 'C:/tmp/chrome-test' })
+  ok(/来自 MAIN world hook/.test(r2.message), '标明 clipboard 来自 MAIN world hook', r2.message)
+  const b3 = fakeBridge(() => ({ ok: true, tab, clicked: { tag: 'span', text: '仅一个' }, attempts: 1, matched: 3, autoVisible: true }))
+  const r3 = await performAction(b3, 'click', { selector: 'span' }, { root: 'C:/tmp/chrome-test' })
+  ok(/3 个匹配里只有 1 个可见，自动选中/.test(r3.message), 'autoVisible 说明原因', r3.message)
+}
+
+/* 19. AUTH_HINT 补 MOM 直连端口（1.41.0） */
+{
+  console.log('19) AUTH_HINT 提醒 MOM 直连端口')
+  const { AUTH_HINT } = await import('../lib/extra.js')
+  ok(/9910/.test(AUTH_HINT) && /3500/.test(AUTH_HINT), 'AUTH_HINT 带 9910/3500 提示')
+  ok(/dapr-api-token/.test(AUTH_HINT) && /v1\.0\/invoke/.test(AUTH_HINT), '提到 Dapr 头和 path-invoke')
+}
+
 console.log(fails ? `\n${fails} 项失败` : '\n全部通过')
 process.exit(fails ? 1 : 0)

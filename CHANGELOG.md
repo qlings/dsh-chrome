@@ -2,6 +2,22 @@
 
 每个版本都说清楚「哪次真实任务卡住了」和「现在怎么解」。按版本倒序。
 
+## 1.41.0 改了什么（eval 截断误报 2MB；click 剪贴板与回执；MOM 直连端口 401）
+
+任务：2026-12-25 在 `192.168.0.3:7077` 排查 ESB「领料接口/picking」的「未授权」。已连线的备料单推送分支把 `POST /api/v1/bsm/prepareMaterialOrder/finished` 打到 bsm 的应用直连端口 `:9910`，回 `{"code":401,"msg":"未授权"}`；同请求走 Dapr `:3500` 即 200。改端口后又报「编码不能为空」：上游 `msg.payload` 是 `array[1]`，`先完成备料` 直接 `data.businessCode` → `{code:""}`。排查中还踩到了 eval 截断误报和调试窗复制抓不到。
+
+| 卡点 | 当时 | 现在怎么解 |
+|---|---|---|
+| eval 返回 17,240 字被按字段裁剪，回执却写「超过单次 2MB 上限」 | 实际是 `eval` 默认 `maxChars=12000` 触发的深度裁剪；2MB 是 saveTo/maxChars:0 的硬上限，回执显示又是另一个 6000 字上限 | `page.js` / `buildEvalResult` 的裁剪结果都带 `maxChars`；`lib/actions.js` 回执按实际值写 `maxChars=N（eval 默认值）` 或 `（2,000,000 字硬上限）`，提示 `saveTo` 会自动取全量；SKILL 写清三个阈值 |
+| `click captureClipboard:true` 在 Node-RED 调试窗口一直「未捕获到」 | 1.34.0 起 lib 传了 `captureClipboard`，但 executor 从没传给 `inPageClick`；且 hook 装在隔离世界，页面 MAIN 的 `navigator.clipboard.writeText` 不经过它（手工在 MAIN 装 hook 就能抓到） | executor 点击前用 `chrome.scripting.executeScript({world:'MAIN',allFrames:true})` 临时 hook `navigator.clipboard.writeText` / `document.execCommand('copy')`，点完读取并还原；回执标 `clipboardFrom:'main-world-hook'`。inPageClick 补跨世界 `copy` 事件兜底。顺带补上漏传的 `force:true` |
+| 带 `index` 点了按钮只回「已点击 `<button>「」`」，看不出点中哪条 debug 消息 | 合并后的 debug 消息上下文没进回执，图标按钮 innerText 为空；展开消息树后 3 条消息的 6 个复制按钮变成 46 个，index 落到了嵌套空值行（`__copied` 是字面量 `"null"`） | `inPageClick` 的 clicked 新增 `title/aria/context`（最近的祖先生文）；`lib/actions.js` 带 index 写「第 x/y 个匹配」，text 空时退到 title/aria，带 index 或 text 为空时附「上下文：…」；`autoVisible` 说明自动选中 |
+| 401 提示只说「抄页面请求头 / authFrom」 | MOM 的 ESB/服务间调用 401 常是直连了应用端口，不是用户 token 问题 | `AUTH_HINT` 补：正文 `{"code":401,"msg":"未授权"}` 且在 MOM 时先查 `:9910` 这类应用端口，服务间调用应走 Dapr `:3500` 或 `/v1.0/invoke/<app-id>/method/...` |
+| `flow-health` 看不出「dapr 头齐全但直连了应用端口」 | 19 个 tab 的 32 个内部调用全走 3500，无告警；唯一那个 9910 没被报 | 新增 `daprHttpRequests` 和三类 WARN：`dapr_url_non_3500`、`dapr_invoke_with_appid`（两种写法叠加实测 404）、`dapr_appid_mismatch`（bsm→mom-bsm-svc / inv→mom-inventory-svc） |
+
+自测：`node --check` 过 `extension/page.js extension/executor.js lib/actions.js lib/extra.js lib/index.js snippets/flow-health.js`；`node --test tests/*.test.mjs` 全量 23 个文件、45 项通过（新增 eval 截断文案、click 回执 index/上下文、clipboard MAIN-world hook 与序列化自包含、flow-health Dapr 端口检查等用例）；用保存的真实 `flow-flows.json` 跑过 `flow_health.py`，旧 9910 URL 确实报 `dapr_url_non_3500`。同步了 `~/.dsh/chrome/snippets/flow-health.js`。
+
+升级注意：改 `extension/page.js`、`extension/executor.js`（**重载扩展 + 页面 F5**）；改 `lib/actions.js`、`lib/extra.js`、`lib/index.js`（**宿主 lib，重启 DSH 生效**）；`snippets/flow-health.js` 同步当前本机后重新 `eval snippet:"flow-health"` 即可。SKILL 与 `references/mom-backend.md` 同步更新；`esb-interface-backup`、`node-red-flow-edit`、`xterminal-mcp` 这三个用户技能也按本次实测补了文档/脚本。已把版本号升到 1.41.0，未 push、未发版。
+
 ## 1.40.0 改了什么（flow-health 保存前发现页面缺失服务端节点；探针长度取证）
 
 任务：ESB「订单计划_定时推送」点保存一直报「服务器没有响应」。排查发现页面 `RED.nodes.createCompleteNodeSet()` 只有 696 条、服务端 700 条；当前 tab 在页面里 0 个节点、服务端有 4 个，`dirty=true` 且页面 `rev` 与服务端完全相同。保存是全量快照，若链路恢复后直接点保存，会静默删掉服务端那 4 个节点。同时网络探针回执只显示“请求体 1200 字”预览，实际请求体是 372,744 字符（约 395KB UTF-8），差点被误判成小报文。

@@ -16,7 +16,7 @@
 
   // 页面世界拿不到 chrome.runtime，版本只能手写；升级时与 manifest.json 的 version 同步。
   // 每次发布都跟着升：否则 diag 会一直提示「页面脚本是旧版，按 F5」。
-  const PAGE_VERSION = '1.40.0'
+  const PAGE_VERSION = '1.41.0'
 
   /* ------------------------------ 帧作用域 ------------------------------
    * 同源 iframe 在门户类页面里是常态（壳页 + 业务 iframe）：以前 read/click/
@@ -464,9 +464,23 @@
     if (!found.el) return { ok: false, ...found }
     const el = found.el
     const frameEl = frameOfEl(el)
+    // 1.41.0：图标按钮的 text 为空时，单看「已点击 <button>「」」根本不知道点的是哪个。
+    // 回执带上 title/aria-label 和最近一段祖先文本（如 Node-RED 调试消息的日期/节点名），
+    // 配合 matched+index 能直接判断「第 6/46 个匹配」点对了没有。
+    let contextText = ''
+    try {
+      let p = el.parentElement
+      for (let i = 0; p && i < 8; i++, p = p.parentElement) {
+        const t = String(p.innerText || p.textContent || '').replace(/\s+/g, ' ').trim()
+        if (t.length >= 16) { contextText = t.slice(0, 200); break }
+      }
+    } catch (e) { /* 祖先读不到就不带上下文 */ }
     const info = {
       tag: el.tagName.toLowerCase(),
       text: String(el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+      title: String(el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+      aria: String(el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+      context: contextText,
       id: el.id || '',
       href: el.href || '',
       how: found.how,
@@ -489,7 +503,9 @@
     }
 
     // 1.34.0：复制按钮用。点击前 hook 剪贴板，点击后把捕获到的文本带回。
-    // 仍然走页面 click（会先派发 mouseover/mousedown/mouseup），hover 才显示的复制按钮也能触发。
+    // 1.41.0：这里只覆盖「隔离世界」能看到的调用。页面 MAIN 世界的
+    // navigator.clipboard.writeText 是由 executor 临时注入 MAIN world 的 hook 抓的
+    // （Node-RED 调试窗口的复制正是这条）；跨世界的 copy 事件再补一层兜底。
     const wantClipboard = opts.captureClipboard === true
     const clipboard = []
     let restoreClipboard = null
@@ -513,9 +529,18 @@
             return origExec(cmd, ...rest)
           }
         }
+        const onCopy = () => {
+          try {
+            const sel = doc.getSelection && doc.getSelection()
+            const text = sel ? String(sel) : ''
+            if (text) clipboard.push(text)
+          } catch (e) { /* 拿不到选区就算了，由 MAIN world hook 兜底 */ }
+        }
+        try { doc.addEventListener('copy', onCopy, true) } catch (e) {}
         restoreClipboard = () => {
           try { if (origWriteText) nav.clipboard.writeText = origWriteText } catch (e) { /* 页面禁写就保持原样 */ }
           try { if (origExec) doc.execCommand = origExec } catch (e) { /* 同上 */ }
+          try { doc.removeEventListener('copy', onCopy, true) } catch (e) {}
         }
       } catch (e) { /* 页面禁写 navigator 时忽略，不影响点击 */ }
     }
@@ -1529,7 +1554,7 @@
         try { trimmedJson = JSON.stringify(trimmed) } catch { trimmedJson = null }
         if (trimmedJson !== null) {
           return {
-            ok: true, runId, type: typeof value, value: trimmed, truncated: true, valueLength: json.length,
+            ok: true, runId, type: typeof value, value: trimmed, truncated: true, valueLength: json.length, maxChars: limit,
             note: '返回值 ' + json.length + ' 字，超过 maxChars=' + limit + '，已按字段裁剪（字符串截断、容器递归），结构仍是合法 JSON。要全文：加大 maxChars，或加 saveTo 落盘。',
             ...pickedField,
           }
@@ -1540,6 +1565,7 @@
           value: json.slice(0, limit),
           truncated: true,
           valueLength: json.length,
+          maxChars: limit,
           note: '返回值 ' + json.length + ' 字，超过 maxChars=' + limit + '，且无法安全裁剪，只给前 ' + limit + ' 字（此为字符串预览，不是合法 JSON）。',
           ...pickedField,
         }
