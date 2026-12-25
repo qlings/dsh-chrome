@@ -3,7 +3,7 @@ name: chrome
 description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当前页面内容，多标签跳转和关联检查，按行文本勾选（幂等，重复跑不会点反），读长文本，批量流程一次跑完，用已登录账户自动登录，每次操作都落盘记录。当用户说“打开这个网页”“读一下页面上写了什么”“帮我填表/提交”“勾选这些项”“登录这个网站”“在几个页面之间对照检查”“截图这个页面”时使用。
 ---
 
-# chrome —— 接管本机 Chrome（v1.40.0）
+# chrome —— 接管本机 Chrome（v1.41.0）
 
 工具名 `chrome`，动作全在 `action` 参数里。桥默认 `127.0.0.1:18765`（被占时 18766–18769）。Chrome 需装「DSH Chrome 桥」扩展。
 
@@ -11,7 +11,7 @@ description: 用 dsh-chrome 接管本机 Chrome——读取、修改、提交当
 
 > **本文件随插件安装**（`dsh-chrome` 包内的 `SKILL.md` + `references/`，通过 `ctx.skills` 注册成 skill「chrome」），不需要再往 `~/.dsh/skills/` 放副本；改文档就改插件里的这一份。工具第一次调用成功、以及每次失败时，回执末尾会提醒来读这里。
 
-> **本文件是速查与决策树（约 470 行）。** 详细配方按需读 `references/`：
+> **本文件是速查与决策树（约 520 行）。** 详细配方按需读 `references/`：
 > `full-1.15.0.md`（完整旧版说明书）、`mom-backend.md`（MOM/ESB 后台）、`mom-workflow.md`（MOM 审批流取证）、
 > `vue-call.md`（Vue 组件与弹窗）、`screenshot-save.md`（截图/落盘）、`tables-dialogs.md`（表格/弹窗/隐藏帧）。
 

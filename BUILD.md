@@ -28,13 +28,16 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -SkipTests
 
 # 换输出目录
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -OutDir D:\tmp\dist
+
+# 先清掉 OutDir 里旧版本的 zip/tgz 与 SHA256SUMS.txt，再打包
+powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Clean
 ```
 
 脚本做五件事，任何一步不对就红字退出（不会产出半成品）：
 
-1. **版本号三处一致**：`package.json` / `extension/manifest.json` / `lib/index.js` 的 `VERSION`。
+1. **版本号四处一致**：`package.json` / `extension/manifest.json` / `extension/page.js` 的 `PAGE_VERSION` / `lib/index.js` 的 `VERSION`。
 2. **体检**：两个 JSON 可解析、且**不带 UTF-8 BOM**（BOM 会让 DSH 读不了 bundle 清单，表现为 `chrome` 工具整个不注册）。
-3. **自测**：`node --test tests/*.test.mjs`，全部测试文件必须全绿（没有 node 时降级为警告）。
+3. **自测**：`node --test tests/*.test.mjs`，全部测试文件必须全绿。找不到 node 直接失败（可用 `DSH_NODE` 指定 node.exe；也会自动找本机 DSH 自带的 node）；只有显式传 `-SkipTests` 才跳过。
 4. **打包**：生成上面两个文件。
 5. **校验和**：写 `dist/SHA256SUMS.txt`。
 
@@ -47,7 +50,7 @@ dist/
 └── SHA256SUMS.txt
 ```
 
-> **PowerShell 版本**：脚本兼容 Windows PowerShell 5.1 和 PowerShell 7，所以文件是 **UTF-8 带 BOM** 保存的（5.1 不带 BOM 会把中文读成乱码并报语法错）。改这个脚本时别把 BOM 去掉。其他文件（JSON / JS / Markdown）一律 UTF-8 无 BOM。
+> **PowerShell 版本**：`scripts/*.ps1` 兼容 Windows PowerShell 5.1 和 PowerShell 7，所以文件是 **UTF-8 带 BOM** 保存的（5.1 不带 BOM 会把中文读成乱码并报语法错）。改这些脚本时别把 BOM 去掉。其他文件（JSON / JS / Markdown）一律 UTF-8 无 BOM。
 
 ## 3. 手动打包（不想用脚本）
 
@@ -101,23 +104,48 @@ node --test tests/*.test.mjs
 
 ## 5. 发版流程
 
-1. 改版本号，**三处一起改**：`package.json`、`extension/manifest.json`、`lib/index.js`（`VERSION`）。
-2. 在 `CHANGELOG.md` 顶部加一节，写清「哪次真实任务卡住了 / 现在怎么解」；同时把 `.github/RELEASE_BODY.md`（CI 建 Release 用的正文，版本号会出现在下载表格里）改成新版本。
-3. 跑 `scripts/build.ps1`，确认自测全绿、`dist/` 里两个包都在。
+1. 改版本号，**四处一起改**：`package.json`、`extension/manifest.json`、`extension/page.js`（`PAGE_VERSION`）、`lib/index.js`（`VERSION`）。`scripts/build.ps1` 与 `scripts/release-check.ps1` 都会校验四处。
+2. 在 `CHANGELOG.md` 顶部加一节，写清「哪次真实任务卡住了 / 现在怎么解」；同时改 `.github/RELEASE_BODY.md`（CI 建 Release 用的正文，下载表里有版本号）、`README.md` / `INSTALL.md` 的版本号与体积。
+   上一个公开 Release 之后跨了多个版本时，先用
+   `powershell -ExecutionPolicy Bypass -File .\scripts\release-notes.ps1 -Since v1.38.0`
+   生成「各版本标题 + 第一段」骨架，再润色成正文；`-Full` 会带整节 CHANGELOG。
+3. 跑发版前检查和打包：
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\release-check.ps1 -Tag v1.41.0
+   powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
+   ```
+
+   `release-check` 校验四处版本号、CHANGELOG 顶部版本、README/INSTALL/RELEASE_BODY 里的产物文件名没有旧版本残留，以及可选 `-Tag` 与版本一致。
 4. 提交并打 tag：
 
    ```powershell
    # 只加本次发布相关文件；先 git diff --staged 和 git show --stat 确认
    # 没有密钥、备份、dist/ 等不该进仓库的内容
    git add package.json extension lib SKILL.md references README.md INSTALL.md BUILD.md CHANGELOG.md docs .github
-   git commit -m "release: v1.22.0"
-   git tag v1.22.0
-
-   # 推送需要人工确认（确认远端和分支后再执行）
-   git push origin main --tags
+   git commit -m "release: v1.41.0"
+   git tag v1.41.0
    ```
 
-5. 推送 tag 后，`.github/workflows/release.yml` 会自动：校验版本号 → 跑测试 → 打包 → 建 Release → 上传 `zip` / `tgz` / `SHA256SUMS.txt`。
+5. **推送：不要用 `git push --tags`**（本地还留着 `pre-opt-*` / `pre-skill-plugin-*` 等调试 tag，会一起推上 GitHub）。用：
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\push-release.ps1
+   ```
+
+   它只推 `main` 和 `v<package.json 的 version>`，再用 `git ls-remote` 回读 remote main/tag 确认。手工等价：
+   `git push origin main` + `git push origin v1.41.0`，然后核对远端 refs。`git push` 的进度写在 stderr，
+   PowerShell/工具可能显示 exit 1——**以 `ls-remote` 为准**。`-DryRun` 可先看要推的引用。
+
+6. 推送 tag 后，`.github/workflows/release.yml` 会自动：发版前检查 → 跑测试 → 打包 → 建 Release → 上传 `zip` / `tgz` / `SHA256SUMS.txt`。
+   等它跑完并验收：
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\release-status.ps1 -Tag v1.41.0 -WaitSeconds 180 -VerifyHash
+   ```
+
+   它会轮询这个 tag 的 workflow run（等 `completed` 并确认 `success`），确认 Release 已发布、三个附件齐全；
+   `-VerifyHash` 还会下载附件按 `SHA256SUMS.txt` 逐个比对。走公开 GitHub API，设 `GITHUB_TOKEN` 可避开 rate limit。
 
    也可以手动建 Release 并上传 `dist/` 里的三个文件，记得在说明里写升级注意事项。
 
@@ -134,3 +162,9 @@ node --test tests/*.test.mjs
 
 扩展 zip 里只有 `extension/` 的 14 个文件，不含测试和文档——Chrome 只需要能跑的那几个。
 插件 tgz 必须包含 `snippets/`：`lib/actions.js` 会从这里把内置片段（含 `flow-health.js`）复制到 `~/.dsh/chrome/snippets/`；漏掉后已安装用户首次调用会找不到内置片段。
+
+## 7. 只在本机的技能文档
+
+`~/.dsh/skills/` 下的 `esb-interface-backup`、`node-red-flow-edit`、`xterminal-mcp` 等技能是**工作机本机文档**：不属于 dsh-chrome 仓库，也不进扩展 zip / 插件 tgz / GitHub Release。`esb-interface-backup` 没有 GitHub remote；`xterminal-mcp` 有本地 `.git`，但 `SKILL.md` / `scripts/mcp.ps1` 因嵌入本地 MCP token 被 `.gitignore` 排除。
+
+**发版时不需要、也不应该把这些技能推到 dsh-chrome 的 GitHub**。要改就直接改 `~/.dsh/skills/...` 的本机文件。

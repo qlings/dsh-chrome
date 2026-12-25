@@ -70,8 +70,8 @@
 
 | 文件 | 大小 | 用途 |
 |---|---|---|
-| `dsh-chrome-extension-1.41.0.zip` | ~120 KB | Chrome 扩展，解压后「加载已解压的扩展程序」 |
-| `dsh-chrome-1.41.0.tgz` | ~327 KB | DSH 插件包，`dsh plugin add` 或解压到 profile 的 `node_modules/` |
+| `dsh-chrome-extension-1.41.0.zip` | ~121 KB | Chrome 扩展，解压后「加载已解压的扩展程序」 |
+| `dsh-chrome-1.41.0.tgz` | ~328 KB | DSH 插件包，`dsh plugin add` 或解压到 profile 的 `node_modules/` |
 
 每个 Release 都带 `SHA256SUMS.txt`，Windows 上核对：
 
@@ -123,7 +123,7 @@ New-Item -ItemType Junction `
 | [SKILL.md](SKILL.md) | 给模型看的用法说明（决策树 + 高频配方）；运行时注册成 skill「chrome」 |
 | [references/](references/) | 细节文档：MOM/ESB 后台配方、Vue 组件调用、截图落盘、表格与弹窗 |
 | [CHANGELOG.md](CHANGELOG.md) | 每个版本被哪次真实任务卡住、怎么解的 |
-| [docs/lessons.md](docs/lessons.md) | 18 条踩过的坑（协议层、MV3 生命周期、CDP 陷阱） |
+| [docs/lessons.md](docs/lessons.md) | 踩过的坑（协议层、MV3 生命周期、CDP 陷阱） |
 
 ## 自测
 
@@ -131,7 +131,7 @@ New-Item -ItemType Junction `
 node --test tests/*.test.mjs
 ```
 
-假 DOM / 假桥 / 假 chrome，不连真浏览器。16 个测试文件全绿才算改完，`scripts/build.ps1` 会替你跑。真机冒烟：在真实业务页上跑 `diag` → `frames` → `read` → `outline` → `rows` → `flow`。
+假 DOM / 假桥 / 假 chrome，不连真浏览器。全部测试文件全绿才算改完，`scripts/build.ps1` 会替你跑。真机冒烟：在真实业务页上跑 `diag` → `frames` → `read` → `outline` → `rows` → `flow`。
 
 ## 运行时产物
 
@@ -164,11 +164,11 @@ dsh-chrome/
 ├── lib/              DSH 插件（index / bridge / actions / extra / log / save / sites）
 ├── references/       skill 细节文档
 ├── tests/            node --test 自测（不随包发布）
-├── scripts/build.ps1 打包脚本（版本校验 → 测试 → zip + tgz + 校验和）
+├── scripts/          发版脚本（build / release-check / release-notes / push-release / release-status）
 ├── SKILL.md          skill 主文件（插件 apply() 时注册）
 ├── cordis.patch.yml  bundle 声明
 ├── BUILD.md / INSTALL.md / CHANGELOG.md
-├── docs/lessons.md   18 条工程级踩坑
+├── docs/lessons.md   工程级踩坑记录
 └── .github/          Release 工作流
 ```
 

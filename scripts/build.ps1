@@ -2,12 +2,14 @@
 #
 #   pwsh -File scripts/build.ps1              # 完整打包
 #   pwsh -File scripts/build.ps1 -SkipTests   # 跳过自测（CI 里测试单独跑时用）
+#   pwsh -File scripts/build.ps1 -Clean       # 先清掉 OutDir 里旧版本的 zip/tgz 与 SHA256SUMS.txt
 #
 # 产物落在 dist/（.gitignore 已排除），发布时作为 Release 附件上传。
 
 [CmdletBinding()]
 param(
   [switch]$SkipTests,
+  [switch]$Clean,
   [string]$OutDir
 )
 
@@ -17,6 +19,17 @@ if (-not $OutDir) { $OutDir = Join-Path $root 'dist' }
 
 function Fail($msg) { Write-Host "✗ $msg" -ForegroundColor Red; exit 1 }
 function Step($msg) { Write-Host "→ $msg" -ForegroundColor Cyan }
+
+# 只清本脚本产出的老文件：dsh-chrome*.zip / dsh-chrome*.tgz / SHA256SUMS.txt。
+# 不用 Remove-Item 整目录，避免把用户放的东西一起删掉。
+if ($Clean -and (Test-Path -LiteralPath $OutDir)) {
+  Step '清理旧产物（旧版本 zip/tgz 与 SHA256SUMS.txt）'
+  $old = @(Get-ChildItem -LiteralPath $OutDir -File | Where-Object {
+    $_.Name -match '^dsh-chrome(?:-extension)?-\d+\.\d+\.\d+\.(?:zip|tgz)$' -or $_.Name -eq 'SHA256SUMS.txt'
+  })
+  foreach ($f in $old) { Remove-Item -LiteralPath $f.FullName -Force }
+  Write-Host "  已删除 $($old.Count) 个旧产物"
+}
 
 # 写 npm 风格的 .tgz：ustar 头 + gzip，条目以 package/ 开头。
 # 纯 .NET 实现，不调系统 tar —— CI runner 上的 GNU tar 会把 D:\ 当远程主机，
@@ -85,15 +98,17 @@ function Write-Tgz {
   return $n
 }
 
-# ---------- 1. 版本号三处一致 ----------
-Step '校验版本号（package.json / manifest.json / lib/index.js）'
+# ---------- 1. 版本号四处一致 ----------
+Step '校验版本号（package.json / manifest.json / page.js / lib/index.js）'
 
 $pkgPath = Join-Path $root 'package.json'
 $manPath = Join-Path $root 'extension\manifest.json'
+$pagePath = Join-Path $root 'extension\page.js'
 $idxPath = Join-Path $root 'lib\index.js'
 
 $pkg = Get-Content $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $man = Get-Content $manPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$page = Get-Content $pagePath -Raw -Encoding UTF8
 $idx = Get-Content $idxPath -Raw -Encoding UTF8
 
 $vPkg = $pkg.version
@@ -101,9 +116,12 @@ $vMan = $man.version
 $m = [regex]::Match($idx, "VERSION\s*=\s*'([^']+)'")
 if (-not $m.Success) { Fail 'lib/index.js 里找不到 VERSION 常量' }
 $vIdx = $m.Groups[1].Value
+$mp = [regex]::Match($page, "PAGE_VERSION\s*=\s*'([^']+)'")
+if (-not $mp.Success) { Fail 'extension/page.js 里找不到 PAGE_VERSION 常量' }
+$vPage = $mp.Groups[1].Value
 
-if ($vPkg -ne $vMan -or $vPkg -ne $vIdx) {
-  Fail "版本号不一致：package.json=$vPkg manifest.json=$vMan lib/index.js=$vIdx"
+if ($vPkg -ne $vMan -or $vPkg -ne $vIdx -or $vPkg -ne $vPage) {
+  Fail "版本号不一致：package.json=$vPkg manifest.json=$vMan extension/page.js=$vPage lib/index.js=$vIdx"
 }
 $version = $vPkg
 Write-Host "  版本 $version"
@@ -122,14 +140,20 @@ if (-not $SkipTests) {
   Step '自测 node --test tests/*.test.mjs'
   $nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
   if (-not $nodeExe) { $nodeExe = $env:DSH_NODE }
-  if (-not $nodeExe) { Write-Host '  ! 没找到 node，跳过自测（发布前请手工跑一次）' -ForegroundColor Yellow }
-  else {
-    Push-Location $root
-    try {
-      & $nodeExe --test (Get-ChildItem 'tests\*.test.mjs' | ForEach-Object { $_.FullName })
-      if ($LASTEXITCODE -ne 0) { Fail "自测失败（exit $LASTEXITCODE）" }
-    } finally { Pop-Location }
+  if (-not $nodeExe) {
+    # DSH 自带运行时里通常有 node；本机 PATH 没有 node 时也能直接跑自测。
+    $guess = Join-Path $env:USERPROFILE '.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+    if (Test-Path -LiteralPath $guess) { $nodeExe = $guess }
   }
+  if (-not $nodeExe -or -not (Test-Path -LiteralPath $nodeExe)) {
+    Fail '没找到 node，无法跑自测。安装 Node >= 20，或设 DSH_NODE=node.exe 的路径；只想打包请显式加 -SkipTests'
+  }
+  Write-Host "  node: $nodeExe"
+  Push-Location $root
+  try {
+    & $nodeExe --test (Get-ChildItem 'tests\*.test.mjs' | ForEach-Object { $_.FullName })
+    if ($LASTEXITCODE -ne 0) { Fail "自测失败（exit $LASTEXITCODE）" }
+  } finally { Pop-Location }
 }
 
 # ---------- 4. 扩展 zip ----------
